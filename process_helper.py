@@ -1,4 +1,5 @@
 from typing import Optional
+import re
 import pandas as pd
 import numpy as np
 import unicodedata
@@ -30,6 +31,25 @@ def _absent_mask(df: pd.DataFrame) -> np.ndarray:
                 lambda v: isinstance(v, str) and 'vang' in _strip_accents(v)
             )
     return absent.to_numpy()
+
+
+# Lý do app ghi vào ô cân/cao khi bỏ qua dòng mâu thuẫn. Lần chạy sau nhận ra tiền tố này
+# -> coi ô là trống để tính lại (và được phép ghi đè), khác với chữ do người dùng ghi.
+CONFLICT_PREFIX = 'MÂU THUẪN: '
+
+
+def is_conflict_note(value) -> bool:
+    return isinstance(value, str) and _strip_accents(value).strip().startswith('mau thuan')
+
+
+def _skip_mask(df: pd.DataFrame) -> np.ndarray:
+    """Dòng KHÔNG được điền số: trẻ vắng, dòng mâu thuẫn (đã có lý do), hoặc ô cân/cao
+    đang chứa chữ người dùng ghi (không phải số)."""
+    skip = _absent_mask(df).copy()
+    for c in ['ly_do_bo_qua', 'chu_can_nang', 'chu_chieu_cao']:
+        if c in df.columns:
+            skip |= (df[c].fillna('').astype(str).str.strip() != '').to_numpy()
+    return skip
 
 
 def calculate_month_age(birth_date: datetime, target_date: datetime) -> Optional[int]:
@@ -114,6 +134,10 @@ def execute_height_by_age(df_children: pd.DataFrame, df_height_by_age: pd.DataFr
 
 
 def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2: pd.DataFrame, df_weight_by_height_2_5: pd.DataFrame) -> pd.DataFrame:
+    # Ghi nhớ thứ tự dòng gốc: kết quả được ghi vào Excel THEO VỊ TRÍ dòng,
+    # nên phải trả về đúng thứ tự ban đầu (stt có thể không tăng dần).
+    df_children = df_children.assign(_row_order=np.arange(len(df_children)))
+
     # Tách những hàng có chieu_cao và không có
     df_with_height = df_children[df_children['chieu_cao'].notna()].copy()
     df_without_height = df_children[df_children['chieu_cao'].isna()].copy()
@@ -168,9 +192,9 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
     # Bỏ các cột tham chiếu
     df = df.drop(columns=df_weight_by_height_0_2.columns.difference(['chieu_cao', 'gioi_tinh']))
     
-    # Sắp xếp lại theo stt và reset index
-    df = df.sort_values('stt').reset_index(drop=True)
-    
+    # Trả về đúng thứ tự dòng gốc
+    df = df.sort_values('_row_order').drop(columns=['_row_order']).reset_index(drop=True)
+
     return df
 
 
@@ -193,7 +217,7 @@ def fill_missing_height_normal(
         no_status = df['execute_cc_tuoi'].fillna('').astype(str).str.strip() == ''
     else:
         no_status = pd.Series(True, index=df.index)
-    mask = (df['chieu_cao'].isna() & no_status).to_numpy() & ~_absent_mask(df)
+    mask = (df['chieu_cao'].isna() & no_status).to_numpy() & ~_skip_mask(df)
     if not mask.any():
         return df_children
 
@@ -231,7 +255,7 @@ def fill_missing_weight_normal(
         no_status = df['execute_cn_tuoi'].fillna('').astype(str).str.strip() == ''
     else:
         no_status = pd.Series(True, index=df.index)
-    mask = (df['can_nang'].isna() & no_status).to_numpy() & ~_absent_mask(df)
+    mask = (df['can_nang'].isna() & no_status).to_numpy() & ~_skip_mask(df)
     if not mask.any():
         return df_children
 
@@ -279,16 +303,56 @@ def _random_value_for_status(status, m3, m2, p2, p3):
     return None
 
 
+_SDD_KEYWORDS = ('sdd', 'suydinhduong', 'nhecan', 'thapcoi', 'gaycom')
+_OVER_KEYWORDS = ('phi', 'beo', 'thuacan')
+
+
+def normalize_status(value):
+    """Đọc chữ trạng thái người ghi tay -> danh sách nhãn chuẩn chấp nhận được (ưu tiên trước).
+
+    - Trống -> [] ; không hiểu -> None.
+    - '-2 SD', '-2', -2.0, '-2sd' -> ['-2 SD'] ; '2', '+2' -> ['+2 SD'] (tương tự cho 3).
+    - 'BT', 'bình thường' -> ['BT'].
+    - 'sdd', 'suy dinh dưỡng', 'thấp còi', 'nhẹ cân', 'gầy còm' -> ['-2 SD', '-3 SD'] (tổ hợp SDD).
+    - 'phì', 'béo phì', 'thừa cân' -> ['+2 SD', '+3 SD'] (tổ hợp thừa cân/béo phì).
+    Chỉ dùng để ĐỌC; không ghi ngược vào danh sách.
+    """
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return []
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        f = float(value)
+        s = str(int(f)) if f.is_integer() else str(f)
+    else:
+        s = _strip_accents(value)
+    s = re.sub(r'\s+', '', s)
+    if s in ('', 'nan'):
+        return []
+    m = re.fullmatch(r'([+-]?)([23])(sd)?', s)
+    if m:
+        return [f"{'-' if m.group(1) == '-' else '+'}{m.group(2)} SD"]
+    if s in ('bt', 'binhthuong'):
+        return ['BT']
+    for token, label in (('-3', '-3 SD'), ('-2', '-2 SD'), ('+3', '+3 SD'), ('+2', '+2 SD')):
+        if token in s:
+            return [label]
+    if any(k in s for k in _SDD_KEYWORDS):
+        return ['-2 SD', '-3 SD']
+    if any(k in s for k in _OVER_KEYWORDS):
+        return ['+2 SD', '+3 SD']
+    return None
+
+
 def _fill_by_status(df_children, df_standard, value_col, status_col):
     """Điền số đo cho trẻ CHƯA có số (NaN) NHƯNG ĐÃ CÓ trạng thái ghi sẵn.
-    Giá trị điền nằm trong band của trạng thái. KHÔNG đụng vào số đo đã có."""
+    Giá trị điền nằm trong band của trạng thái (chữ ghi tay được chuẩn hóa qua
+    normalize_status, tổ hợp thì lấy mức nhẹ hơn). KHÔNG đụng vào số đo đã có."""
     if value_col not in df_children.columns or status_col not in df_children.columns:
         return df_children
     df = df_children.copy()
-    valid = ['-3 SD', '-2 SD', 'BT', '+2 SD', '+3 SD']
-    status = df[status_col].fillna('').astype(str).str.strip()
+    labels = [(normalize_status(v) or [None])[0] for v in df[status_col]]
+    status = pd.Series(labels, index=df.index, dtype=object)
     # Bỏ qua trẻ VẮNG MẶT (có chữ 'vắng' ở bất kỳ cột nào)
-    mask = (df[value_col].isna() & status.isin(valid)).to_numpy() & ~_absent_mask(df)
+    mask = (df[value_col].isna() & status.notna()).to_numpy() & ~_skip_mask(df)
     if not mask.any():
         return df_children
 
@@ -395,10 +459,103 @@ def _cncc_thresholds(height, tt, g, t02, t25):
     return (r['minus_3sd'], r['minus_2sd'], r['plus_2sd'], r['plus_3sd'])
 
 
-def _valid_or_bt(s):
-    """Chỉ tiêu trống/không hợp lệ -> coi là BT."""
-    s = '' if s is None else str(s).strip()
-    return s if s in _SD_LABELS else 'BT'
+# Thứ tự thử khi chỉ tiêu KHÔNG bị ràng buộc (ô trạng thái trống nhưng số đo của nó có sẵn).
+_ALL_LABELS = ['BT', '-2 SD', '+2 SD', '-3 SD', '+3 SD']
+
+
+def _fmt_value(v):
+    if isinstance(v, (int, float, np.integer, np.floating)):
+        f = float(v)
+        return str(int(f)) if f.is_integer() else f"{f:g}"
+    return str(v).strip()
+
+
+def _field(name, value, measured):
+    """Chỉ tiêu -> (tên, chữ gốc, nhãn chấp nhận | None nếu không hiểu chữ).
+    Ô trống: số đo quyết định chỉ tiêu này CÓ SẴN -> không ràng buộc; app phải điền -> BẮT BUỘC BT."""
+    opts = normalize_status(value)
+    if opts is None:
+        return name, value, None
+    if not opts:
+        opts = list(_ALL_LABELS) if measured else ['BT']
+    return name, value, opts
+
+
+def _describe(field):
+    name, value, _ = field
+    if normalize_status(value):
+        return f"{name} ghi '{_fmt_value(value)}'"
+    return f"{name} trống (=BT)"
+
+
+def _band_center(lo, hi):
+    if lo == float('-inf'):
+        return hi - 1
+    if hi == float('inf'):
+        return lo + 1
+    return (lo + hi) / 2
+
+
+def _solve_row(cc_val, cn_val, cc_opts, cn_opts, cncc_opts, hthr, wthr, tt, g, t02, t25):
+    """Tìm (cao, cân) thỏa cả CC/tuổi, CN/tuổi, CN/CC; số đo có sẵn giữ nguyên.
+    Chiều cao điền ưu tiên giữa band (gần trung vị), cân nặng giữa band giao. None nếu không có."""
+    if not np.isnan(cc_val):
+        if _classify_sd(cc_val, *hthr) not in cc_opts:
+            return None
+        heights = [cc_val]
+    else:
+        tbl = t02 if tt <= 24 else t25
+        grid = tbl[tbl['gioi_tinh'] == g]['chieu_cao'].to_numpy(dtype='float64')
+        heights = []
+        for cc_t in cc_opts:
+            center = _band_center(*_band_sd(cc_t, *hthr))
+            cand = [float(h) for h in grid if _classify_sd(h, *hthr) == cc_t]
+            heights += sorted(cand, key=lambda h: abs(h - center))
+    if not np.isnan(cn_val) and _classify_sd(cn_val, *wthr) not in cn_opts:
+        return None
+    for h in heights:
+        cthr = _cncc_thresholds(h, tt, g, t02, t25)
+        if cthr is None:
+            continue
+        if not np.isnan(cn_val):
+            if _classify_sd(cn_val, *cthr) in cncc_opts:
+                return round(h, 1), cn_val
+            continue
+        for cn_t in cn_opts:
+            for cncc_t in cncc_opts:
+                band = _intersect_band(_band_sd(cncc_t, *cthr), _band_sd(cn_t, *wthr))
+                if not band:
+                    continue
+                w = _pick_in_band(*band)
+                # Kiểm chứng (tránh lệch do làm tròn): W thỏa cả CN/CC lẫn CN/tuổi
+                if w is not None and _classify_sd(w, *cthr) == cncc_t and _classify_sd(w, *wthr) == cn_t:
+                    return round(h, 1), w
+    return None
+
+
+def _conflict_reason(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, solve):
+    """Giải thích vì sao không có bộ số thỏa cả 3 chỉ tiêu."""
+    if not np.isnan(cc_val):
+        got = _classify_sd(cc_val, *hthr)
+        if got not in cc_f[2]:
+            return f"chiều cao có sẵn {_fmt_value(cc_val)} cm ra CC/tuổi {got}, nhưng {_describe(cc_f)}"
+    if not np.isnan(cn_val):
+        got = _classify_sd(cn_val, *wthr)
+        if got not in cn_f[2]:
+            return f"cân nặng có sẵn {_fmt_value(cn_val)} kg ra CN/tuổi {got}, nhưng {_describe(cn_f)}"
+    if not np.isnan(cc_val):
+        return (f"với chiều cao có sẵn {_fmt_value(cc_val)} cm, không có số cân nào thỏa cùng lúc "
+                f"{_describe(cn_f)} và {_describe(cncc_f)}")
+    if not np.isnan(cn_val):
+        return (f"với cân nặng có sẵn {_fmt_value(cn_val)} kg, không có chiều cao nào thỏa cùng lúc "
+                f"{_describe(cc_f)} và {_describe(cncc_f)}")
+    # Thiếu cả 2 số đo: tìm cặp chỉ tiêu tự mâu thuẫn (bỏ ràng buộc chỉ tiêu còn lại)
+    if solve(_ALL_LABELS, cn_f[2], cncc_f[2]) is None:
+        return f"{_describe(cn_f)} và {_describe(cncc_f)} không thể cùng đúng"
+    if solve(cc_f[2], _ALL_LABELS, cncc_f[2]) is None:
+        return f"{_describe(cc_f)} và {_describe(cncc_f)} không thể cùng đúng"
+    return (f"không có bộ cân/cao nào thỏa cùng lúc {_describe(cn_f)}, {_describe(cc_f)} "
+            f"và {_describe(cncc_f)}")
 
 
 def fill_cn_cc(
@@ -409,16 +566,18 @@ def fill_cn_cc(
     df_weight_by_age: pd.DataFrame,
 ):
     """
-    Điền chiều cao + cân nặng sao cho thỏa ĐỒNG THỜI cả 3 chỉ tiêu:
+    Điền chiều cao và/hoặc cân nặng còn TRỐNG sao cho thỏa ĐỒNG THỜI cả 3 chỉ tiêu:
     CC/tuổi (execute_cc_tuoi), CN/tuổi (execute_cn_tuoi) và CN/CC (execute_cn_cc).
 
     Quy tắc:
-    - CHỈ điền khi: ô CN/CC CÓ trạng thái hợp lệ VÀ CẢ HAI số đo (CN, CC) đều trống.
-      (CN/CC trống, hoặc đã có sẵn 1 số đo -> BỎ QUA.)
-    - Chỉ tiêu CN/tuổi & CC/tuổi để trống -> coi là BT.
-    - Tìm chiều cao H thỏa CC/tuổi, và cân nặng W thỏa CN/tuổi VÀ CN/CC (tại H).
-    - Không tìm được bộ số thỏa cả 3 -> KHÔNG điền, ghi vào danh sách lỗi.
-    - Trẻ 'vắng' (mọi cột) -> bỏ qua.
+    - Xét dòng thiếu 1 hoặc cả 2 số đo; số đo có sẵn giữ nguyên và phải khớp chữ đã ghi.
+    - Chữ ghi tay chuẩn hóa qua normalize_status ('sdd' = -2/-3 SD, 'phì' = +2/+3 SD, '-2'...),
+      BẮT BUỘC thỏa; tổ hợp thì ưu tiên mức nhẹ.
+    - Ô trạng thái trống: nếu app phải điền số đo quyết định nó -> BẮT BUỘC BT;
+      nếu số đo đó có sẵn -> không ràng buộc.
+    - Không có bộ số thỏa (mâu thuẫn) -> KHÔNG điền, ghi lý do vào cột 'ly_do_bo_qua'
+      (ô sẽ ghi lý do: 'ly_do_o' = can_nang/chieu_cao) và vào danh sách lỗi.
+    - Bỏ qua: trẻ vắng, dòng thiếu tháng tuổi, ô cân/cao đang chứa chữ người dùng ghi (báo lỗi).
 
     Trả về: (df đã điền, danh sách chuỗi lỗi).
     """
@@ -433,83 +592,95 @@ def fill_cn_cc(
     cn = df['can_nang'].to_numpy(dtype='float64')
     tt_arr = df['thang_tuoi'].to_numpy(dtype='float64')
     g_arr = df['gioi_tinh'].to_numpy()
-    stt_arr = df['stt'].to_numpy() if 'stt' in df.columns else np.arange(len(df))
+    n = len(df)
 
-    def col_st(name):
+    def col(name, default=None):
         if name in df.columns:
-            return df[name].fillna('').astype(str).str.strip().to_numpy()
-        return np.array([''] * len(df), dtype=object)
+            return df[name].to_numpy(dtype=object)
+        return np.array([default] * n, dtype=object)
 
-    cc_st = col_st('execute_cc_tuoi')
-    cn_st = col_st('execute_cn_tuoi')
-    cncc_st = col_st('execute_cn_cc')
-
+    stt_arr = col('stt')
+    name_arr = col('ho_ten')
+    cc_st, cn_st, cncc_st = col('execute_cc_tuoi'), col('execute_cn_tuoi'), col('execute_cn_cc')
+    text_cn, text_cc = col('chu_can_nang', ''), col('chu_chieu_cao', '')
+    reasons = np.array([''] * n, dtype=object)
+    reason_col = np.array([''] * n, dtype=object)
     t02, t25 = df_weight_by_height_0_2, df_weight_by_height_2_5
 
-    for i in range(len(df)):
-        if absent[i]:
+    def label(i):
+        stt = stt_arr[i]
+        s = _fmt_value(stt) if stt is not None and not pd.isna(stt) else '?'
+        nm = name_arr[i]
+        return f"STT {s}" + (f" ({str(nm).strip()})" if isinstance(nm, str) and nm.strip() else '')
+
+    for i in range(n):
+        has_cc, has_cn = not np.isnan(cc[i]), not np.isnan(cn[i])
+        if absent[i] or (has_cc and has_cn):
             continue
-        has_cc = not np.isnan(cc[i])
-        has_cn = not np.isnan(cn[i])
-        # CHỈ điền khi CẢ HAI số đo đều TRỐNG
-        if has_cc or has_cn:
+        typed = [(nm, t) for nm, t in (('Cân nặng', text_cn[i]), ('Chiều cao', text_cc[i]))
+                 if isinstance(t, str) and t.strip()]
+        if typed:
+            nm, t = typed[0]
+            errors.append(f"{label(i)}: ô {nm} đang có chữ '{t.strip()}' (không phải số) -> bỏ qua, sửa tay")
             continue
-        tt = tt_arr[i]
-        g = g_arr[i]
+        tt, g = tt_arr[i], g_arr[i]
         if np.isnan(tt):
             continue
-        # CHỈ điền khi ô CN/CC CÓ trạng thái hợp lệ
-        cncc_t = str(cncc_st[i]).strip()
-        if cncc_t not in _SD_LABELS:
-            continue
-        cc_t = _valid_or_bt(cc_st[i])   # trống -> BT
-        cn_t = _valid_or_bt(cn_st[i])   # trống -> BT
-        stt = stt_arr[i]
-        try:
-            stt_lbl = int(stt) if not pd.isna(stt) else '?'
-        except Exception:
-            stt_lbl = stt
 
+        cc_f = _field('CC/tuổi', cc_st[i], has_cc)
+        cn_f = _field('CN/tuổi', cn_st[i], has_cn)
+        cncc_f = _field('CN/CC', cncc_st[i], False)
+        target = 'can_nang' if not has_cn else 'chieu_cao'
+
+        reason = None
+        unknown = [f for f in (cn_f, cc_f, cncc_f) if f[2] is None]
         hthr = _age_thresholds(df_height_by_age, tt, g)
         wthr = _age_thresholds(df_weight_by_age, tt, g)
-        if hthr is None or wthr is None:
-            errors.append(f"stt {stt_lbl}: thiếu chuẩn WHO (tháng {tt}, {g})")
-            continue
+        if unknown:
+            reason = f"không hiểu chữ '{_fmt_value(unknown[0][1])}' ở {unknown[0][0]}"
+        elif hthr is None or wthr is None:
+            reason = f"không có chuẩn WHO cho {_fmt_value(tt)} tháng tuổi"
+        else:
+            def solve(cc_o, cn_o, cncc_o):
+                return _solve_row(cc[i], cn[i], cc_o, cn_o, cncc_o, hthr, wthr, tt, g, t02, t25)
+            found = solve(cc_f[2], cn_f[2], cncc_f[2])
+            if found is None:
+                reason = _conflict_reason(cc[i], cn[i], cc_f, cn_f, cncc_f, hthr, wthr, solve)
+            else:
+                cc[i], cn[i] = found
 
-        # Ứng viên chiều cao: mốc chuẩn CN/CC (nhóm tuổi+giới) mà CC/tuổi == cc_t
-        tbl = t02 if tt <= 24 else t25
-        sub = tbl[tbl['gioi_tinh'] == g].sort_values('chieu_cao')
-        cand_h = [float(hc) for hc in sub['chieu_cao'].to_numpy(dtype='float64')
-                  if _classify_sd(hc, *hthr) == cc_t]
-
-        w_age_band = _band_sd(cn_t, *wthr)
-        chosen_h = chosen_w = None
-        for hc in cand_h:
-            cthr = _cncc_thresholds(hc, tt, g, t02, t25)
-            if cthr is None:
-                continue
-            feasible = _intersect_band(_band_sd(cncc_t, *cthr), w_age_band)
-            if not feasible:
-                continue
-            w = _pick_in_band(*feasible)
-            if w is None:
-                continue
-            # Kiểm chứng (tránh lệch do làm tròn): W thỏa cả CN/CC lẫn CN/tuổi
-            if _classify_sd(w, *cthr) == cncc_t and _classify_sd(w, *wthr) == cn_t:
-                chosen_h, chosen_w = round(hc, 1), w
-                break
-
-        if chosen_h is None:
-            errors.append(
-                f"stt {stt_lbl}: không tìm được số thỏa CN/tuổi={cn_t}, CC/tuổi={cc_t}, CN/CC={cncc_t}"
-            )
-            continue
-        cc[i] = chosen_h
-        cn[i] = chosen_w
+        if reason:
+            reasons[i], reason_col[i] = reason, target
+            errors.append(f"{label(i)}: {CONFLICT_PREFIX}{reason}")
 
     df['chieu_cao'] = cc
     df['can_nang'] = cn
+    df['ly_do_bo_qua'] = reasons
+    df['ly_do_o'] = reason_col
     return df, errors
+
+
+def _reasons_for(df: pd.DataFrame, df_column: str) -> list:
+    """Lý do bỏ qua cần ghi vào ô của cột df_column (theo thứ tự dòng), '' nếu không có."""
+    if 'ly_do_bo_qua' not in df.columns or 'ly_do_o' not in df.columns:
+        return [''] * len(df)
+    return [r if (isinstance(r, str) and r and o == df_column) else ''
+            for r, o in zip(df['ly_do_bo_qua'], df['ly_do_o'])]
+
+
+def cell_value_to_write(value, old, reason: str = ''):
+    """Quyết định ghi gì vào 1 ô. Trả (có_ghi, giá_trị).
+    - Ô trống trong df + có lý do bỏ qua -> ghi 'MÂU THUẪN: ...'.
+    - KHÔNG ghi rỗng/lý do đè lên chữ người dùng đã ghi (vd 'Vắng', 'sdd', công thức);
+      lý do cũ của app thì được thay."""
+    if pd.isna(value) and reason:
+        value = CONFLICT_PREFIX + reason
+    is_note = isinstance(value, str) and is_conflict_note(value)
+    if pd.isna(value) or is_note:
+        if isinstance(old, str) and old.strip() and not is_conflict_note(old):
+            return False, old
+        return True, (value if is_note else None)
+    return True, value
 
 
 def summary_statistics(df: pd.DataFrame, max_months: Optional[int] = None) -> dict:
@@ -836,22 +1007,16 @@ def write_column_to_excel(
     
     # Lấy dữ liệu từ DataFrame
     data = df[df_column].tolist()
-    
+    reasons = _reasons_for(df, df_column)
+
     # Ghi từng giá trị vào Excel - chỉ thay đổi value, giữ nguyên format của cell
     for i, value in enumerate(data):
         row = start_row + i
         cell = ws[f"{excel_column}{row}"]
-        
-        # Xử lý giá trị NaN/None - chỉ ghi value, không thay đổi style
-        if pd.isna(value):
-            # KHÔNG ghi đè rỗng lên ô đang chứa chữ 'Vắng' -> giữ nguyên marker vắng mặt
-            old = cell.value
-            if isinstance(old, str) and 'vang' in _strip_accents(old):
-                continue
-            cell.value = None
-        else:
-            cell.value = value
-    
+        write, new_value = cell_value_to_write(value, cell.value, reasons[i])
+        if write:
+            cell.value = new_value
+
     # Lưu file
     wb.save(excel_path)
     wb.close()

@@ -1,5 +1,6 @@
 import openpyxl
 import pandas as pd
+import numpy as np
 import os
 import shutil
 import time
@@ -171,9 +172,20 @@ def load_danh_sach_can_do(file_path: str, sheet_name: str = 'Sheet1') -> pd.Data
     df = df.loc[mask_keep].copy()
     df['stt'] = stt_numeric.loc[df.index]
     
+    # Lý do bỏ qua do app ghi ở lần chạy trước ('MÂU THUẪN: ...') -> coi như ô trống để tính lại
+    from process_helper import is_conflict_note
+    for col in ['can_nang', 'chieu_cao']:
+        df[col] = df[col].map(lambda v: np.nan if is_conflict_note(v) else v)
+
+    # Chữ người dùng ghi trong ô cân/cao (vd 'sdd' ghi nhầm cột) -> nhớ lại để KHÔNG điền/ghi đè dòng đó
+    for col in ['can_nang', 'chieu_cao']:
+        raw = df[col]
+        is_text = pd.to_numeric(raw, errors='coerce').isna() & raw.notna() & (raw.astype(str).str.strip() != '')
+        df[f'chu_{col}'] = np.where(is_text, raw.astype(str), '')
+
     # Tạo cột note để lưu giá trị không hợp lệ
     df['note'] = ''
-    
+
     # Lưu giá trị không hợp lệ vào cột note trước khi chuyển đổi
     for col in ['can_nang', 'chieu_cao', 'thang_tuoi']:
         # Tìm các giá trị không phải số
@@ -253,28 +265,25 @@ def export_to_excel(
         'note': 'M',
     }
     
-    from process_helper import _strip_accents
+    from process_helper import cell_value_to_write, _reasons_for
+
+    reasons = {c: _reasons_for(df_result, c) for c in ('can_nang', 'chieu_cao')}
 
     # Ghi từng dòng data
-    for idx, row in df_result.iterrows():
+    for pos, (idx, row) in enumerate(df_result.iterrows()):
         excel_row = int(data_start_row) + int(idx)
 
         for col_name, excel_col in column_mapping.items():
             if col_name in row.index:
                 value = row[col_name]
                 target = ws[f"{excel_col}{excel_row}"]
-                # Xử lý giá trị NaN
-                if pd.isna(value):
-                    # Giữ 'Vắng' nếu ô template đang chứa -> không ghi đè rỗng
-                    if isinstance(target.value, str) and 'vang' in _strip_accents(target.value):
-                        continue
-                    cell_value = None
-                elif col_name in ['stt', 'thang_tuoi'] and pd.notna(value):
-                    cell_value = int(value)
-                else:
-                    cell_value = value
-
-                target.value = cell_value
+                if col_name in ['stt', 'thang_tuoi'] and pd.notna(value):
+                    value = int(value)
+                reason = reasons[col_name][pos] if col_name in reasons else ''
+                # Không ghi rỗng đè lên chữ đã có ('Vắng', 'sdd'...); dòng mâu thuẫn -> ghi lý do
+                write, cell_value = cell_value_to_write(value, target.value, reason)
+                if write:
+                    target.value = cell_value
     
     # Lưu file
     # Thêm sheet thống kê <5T nếu có

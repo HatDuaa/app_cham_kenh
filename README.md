@@ -15,9 +15,21 @@
 - **Điền số đo vào ô còn trống** (luôn **giữ nguyên số đo đã có**, **bỏ qua trẻ "vắng"** — xem dưới):
   - *Điền CC/CN theo kết quả*: với ô trống **đã có sẵn trạng thái** (CC/tuổi hoặc CN/tuổi), điền số nằm trong band của trạng thái đó (re-chấm ra đúng trạng thái cũ).
   - *Điền CC/CN bình thường*: với ô trống **không có trạng thái**, điền số sát đầu thấp khoảng bình thường (BT).
-  - *Điền CN/CC*: điền chiều cao và/hoặc cân nặng để đạt **chỉ tiêu CN/CC**, đồng thời cố gắng giữ chỉ tiêu CN/tuổi & CC/tuổi (uốn trong band, ưu tiên CN/CC). Tự xử lý 3 trường hợp: thiếu CN, thiếu CC, hoặc thiếu cả hai.
+  - *Điền CN/CC*: với trẻ **thiếu cân, thiếu cao hoặc thiếu cả hai**, điền số còn thiếu sao cho thỏa **đồng thời** CN/tuổi, CC/tuổi và CN/CC (số đo có sẵn giữ nguyên và cũng phải khớp chữ đã ghi). Chạy **đầu tiên** trong các bước điền.
+  - **Dòng mâu thuẫn** (không có số nào thỏa hết chữ đã ghi): **không điền**, ghi lý do `MÂU THUẪN: ...` vào ô cân (hoặc ô cao nếu chỉ thiếu cao) và liệt kê ở ô log. Sửa chữ ghi tay xong thì chạy lại: app nhận ra dòng lý do của nó và tính lại (không cần xóa tay).
+  - Ô cân/cao đang chứa **chữ người dùng ghi** (vd `sdd` ghi nhầm cột) → dòng đó **không điền**, chữ được giữ nguyên, báo ở ô log.
   - **Trẻ "vắng"**: dòng có chữ `vắng` (mọi biến thể dấu/hoa thường, ở bất kỳ cột nào) bị coi là vắng mặt → **không điền** số nào.
-  - Chỉ tiêu/trạng thái để trống → mặc định coi là **BT**.
+  - **Chữ ghi tay trong cột tình trạng** (I, K, L) được hiểu khi điền, **không sửa chữ trong file**:
+
+    | Ghi trong ô | Hiểu là |
+    |---|---|
+    | `-2 SD`, `-2`, `-2sd` (tương tự `-3`) | `-2 SD` / `-3 SD` |
+    | `2`, `+2`, `+2 SD` (tương tự `3`) | `+2 SD` / `+3 SD` |
+    | `BT`, `bình thường` | `BT` |
+    | `sdd`, `suy dinh dưỡng`, `nhẹ cân`, `thấp còi`, `gầy còm` | tổ hợp `-2 SD`/`-3 SD` (ưu tiên -2) |
+    | `phì`, `béo phì`, `thừa cân` | tổ hợp `+2 SD`/`+3 SD` (ưu tiên +2) |
+
+  - Chỉ tiêu để trống mà số đo quyết định nó do app điền → **bắt buộc BT** (vd CN/tuổi ghi `3`, CC/tuổi và CN/CC trống → không có bộ số nào thỏa → dòng mâu thuẫn). Chỉ tiêu trống mà số đo của nó có sẵn → không ràng buộc.
 - **Thống kê dinh dưỡng** cho trẻ dưới 2 tuổi (≤24 tháng) và dưới 5 tuổi (≤60 tháng): tổng số trẻ, số trẻ được cân/đo, số ca SDD từng thể (chi tiết -2SD/-3SD), thừa cân/béo phì, kèm tỷ lệ %.
 - **Xuất kết quả Excel**: ghi đè vào file gốc hoặc xuất ra file mới `*_ketqua.xlsx` (giữ nguyên định dạng template). Có thể kèm sheet bảng tổng hợp `<5T` (Tổng/Nam/Nữ).
 - **Xử lý cả thư mục**: quét đệ quy mọi file `.xlsx` (bỏ qua file `_ketqua`), xử lý hàng loạt và tổng hợp thống kê đa tầng (theo từng file và theo từng folder) ra file `Tổng hợp thống kê.xlsx`.
@@ -111,7 +123,7 @@ app_cham_kenh/
 
 1. **Chọn nguồn dữ liệu**: bấm "Chọn File" (1 file Excel) hoặc "Chọn Folder" (xử lý hàng loạt). Khi chọn file, app load ngay danh sách cân đo vào DataFrame.
 2. **Nhập ngày target** (dd/mm/yyyy) để tính tháng tuổi (mặc định là ngày hiện tại).
-3. **Tick các chức năng** muốn chạy: tính tháng tuổi / làm tròn CC / điền CC-CN theo kết quả / điền CC-CN bình thường / điền CN/CC / chấm SDD / chấm CN/CC / xuất file / thống kê... (các chức năng "điền" chạy **trước** khi chấm SDD).
+3. **Tick các chức năng** muốn chạy: tính tháng tuổi / làm tròn CC / điền CC-CN theo kết quả / điền CC-CN bình thường / điền CN/CC / chấm SDD / chấm CN/CC / xuất file / thống kê... (các chức năng "điền" chạy **trước** khi chấm SDD; *Điền CN/CC* chạy đầu tiên). Muốn **giữ nguyên danh sách** (chỉ điền số vào cột H, J) thì **không tick** "Tính tháng tuổi", "Chấm SDD", "Chấm CN/CC" — các bước đó ghi đè cột F, I, K, L.
 4. **Chọn cách ghi kết quả**:
    - *Ghi đè vào file gốc*: mỗi chức năng ghi thẳng cột tương ứng vào file Excel gốc (giữ nguyên format).
    - *Xuất ra file mới*: tạo bản sao `<tên>_ketqua.xlsx` rồi ghi kết quả vào đó.

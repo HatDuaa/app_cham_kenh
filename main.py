@@ -82,7 +82,9 @@ class mainApp(AppUI):
             write_column_to_excel(self.df_children, 'can_nang', self.file_path, 'H', start_row=7)
 
     def fill_cn_cc_cells(self):
-        # "Điền CN/CC": điền CC + CN thỏa cả 3 chỉ tiêu (giữ số gốc, bỏ qua trẻ vắng)
+        # "Điền CN/CC": điền CC/CN còn trống thỏa cả 3 chỉ tiêu (giữ số gốc, bỏ qua trẻ vắng);
+        # dòng mâu thuẫn không điền, lý do được ghi vào ô cân/cao còn trống
+
         self.df_children, errs = fill_cn_cc(
             self.df_children,
             self.df_weight_by_height_0_2,

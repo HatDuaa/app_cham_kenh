@@ -106,7 +106,7 @@ class AppUI:
         # Row 2c - Điền CN/CC theo chỉ tiêu
         row2c = ttk.Frame(frame_functions)
         row2c.pack(fill="x", pady=5)
-        ttk.Checkbutton(row2c, text="Điền CN/CC (theo chỉ tiêu CN/CC, giữ CN & CC)", variable=self.var_fill_cn_cc).pack(side="left", padx=20)
+        ttk.Checkbutton(row2c, text="Điền CN/CC (thỏa cả 3 chỉ tiêu, mâu thuẫn thì bỏ qua)", variable=self.var_fill_cn_cc).pack(side="left", padx=20)
 
         # Row 3 - Export
         row3 = ttk.Frame(frame_functions)
@@ -423,13 +423,13 @@ class AppUI:
 
         errs = getattr(self, '_errors', [])
         if errs:
-            self._log(f"\n⚠ CÓ {len(errs)} DÒNG LỖI (không điền được CN/CC):")
+            self._log(f"\n⚠ CÓ {len(errs)} DÒNG BỎ QUA (mâu thuẫn, không điền):")
             for em in errs:
                 self._log(f"  - {em}")
             messagebox.showwarning(
                 "Hoàn thành (có lỗi)",
                 f"Đã xử lý {success_count}/{len(xlsx_files)} files.\n"
-                f"Có {len(errs)} dòng KHÔNG điền được CN/CC (thỏa cả 3 chỉ tiêu). Xem chi tiết ở ô log."
+                f"Có {len(errs)} dòng mâu thuẫn KHÔNG được điền. Lý do đã ghi vào ô cân/cao của dòng đó và ở ô log."
             )
         else:
             messagebox.showinfo("Hoàn thành", f"Đã xử lý {success_count}/{len(xlsx_files)} files")
@@ -441,6 +441,11 @@ class AppUI:
         
         if self.var_round_height.get():
             self.round_height_cells()
+
+        # Điền CN/CC chạy ĐẦU TIÊN: chỉ điền dòng trống CẢ CN lẫn CC, cần ô còn trống
+        # để chọn bộ số thỏa cả 3 chỉ tiêu; các bước điền sau xử lý dòng còn thiếu 1 số.
+        if self.var_fill_cn_cc.get():
+            self.fill_cn_cc_cells()
 
         # Điền số vào ô TRỐNG dựa trên trạng thái ghi sẵn - PHẢI chạy TRƯỚC khi chấm
         # (chấm SDD sẽ ghi đè cột trạng thái -> mất trạng thái ghi sẵn ở dòng thiếu số đo)
@@ -456,9 +461,6 @@ class AppUI:
 
         if self.var_fill_cn_normal.get():
             self.fill_weight_normal()
-
-        if self.var_fill_cn_cc.get():
-            self.fill_cn_cc_cells()
 
         if self.var_sdd.get():
             self.execute_weight_by_age()
@@ -492,6 +494,13 @@ class AppUI:
                 self._log("    OK Hoan thanh lam tron chieu cao")
                 step += 1
 
+            # Điền CN/CC ĐẦU TIÊN (cần cả 2 ô trống để chọn bộ số thỏa cả 3 chỉ tiêu)
+            if self.var_fill_cn_cc.get():
+                self._log(f"\n[{step}] Dang dien CN/CC theo chi tieu (giu CN & CC)...")
+                self.fill_cn_cc_cells()
+                self._log("    OK Hoan thanh dien CN/CC")
+                step += 1
+
             # Điền theo kết quả (ô trống CÓ trạng thái) - TRƯỚC khi chấm để không mất trạng thái ghi sẵn
             if self.var_adj_height.get():
                 self._log(f"\n[{step}] Dang dien CC theo ket qua (o trong co trang thai)...")
@@ -515,12 +524,6 @@ class AppUI:
                 self._log(f"\n[{step}] Dang dien CN binh thuong cho tre chua co so do & trang thai...")
                 self.fill_weight_normal()
                 self._log("    OK Hoan thanh dien CN binh thuong")
-                step += 1
-
-            if self.var_fill_cn_cc.get():
-                self._log(f"\n[{step}] Dang dien CN/CC theo chi tieu (giu CN & CC)...")
-                self.fill_cn_cc_cells()
-                self._log("    OK Hoan thanh dien CN/CC")
                 step += 1
 
             if self.var_sdd.get():
@@ -564,12 +567,12 @@ class AppUI:
 
             errs = getattr(self, '_errors', [])
             if errs:
-                self._log(f"\n⚠ CÓ {len(errs)} DÒNG LỖI (không điền được CN/CC):")
+                self._log(f"\n⚠ CÓ {len(errs)} DÒNG BỎ QUA (mâu thuẫn, không điền):")
                 for em in errs:
                     self._log(f"  - {em}")
                 messagebox.showwarning(
                     "Hoàn thành (có lỗi)",
-                    f"Có {len(errs)} dòng KHÔNG điền được CN/CC (thỏa cả 3 chỉ tiêu). Xem chi tiết ở ô log."
+                    f"Có {len(errs)} dòng mâu thuẫn KHÔNG được điền. Lý do đã ghi vào ô cân/cao của dòng đó và ở ô log."
                 )
             else:
                 messagebox.showinfo("Thanh cong", "Da hoan thanh xu ly!")
