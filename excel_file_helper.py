@@ -2,9 +2,162 @@ import openpyxl
 import pandas as pd
 import numpy as np
 import os
-import shutil
 import time
 from typing import Optional
+from openpyxl.cell.cell import MergedCell
+from openpyxl.utils import column_index_from_string
+
+
+def _patch_openpyxl_local_names():
+    """openpyxl 3.1 ghi localSheetId của tên vùng (vd vùng lọc _FilterDatabase) theo thứ tự
+    chỉ tính worksheet, bỏ qua chartsheet. File có chartsheet đứng trước Sheet1 bị lệch chỉ số
+    -> Excel báo lỗi, không mở được. Sửa: dùng vị trí thật trong danh sách mọi sheet."""
+    try:
+        from openpyxl.workbook import _writer
+        WorkbookWriter = _writer.WorkbookWriter
+        DefinedName, DefinedNameList = _writer.DefinedName, _writer.DefinedNameList
+        quote_sheetname = _writer.quote_sheetname
+    except (ImportError, AttributeError):
+        return
+
+    def write_names(self):
+        defined_names = list(self.wb.defined_names.values())
+        for sheet in self.wb.worksheets:
+            idx = self.wb._sheets.index(sheet)
+            quoted = quote_sheetname(sheet.title)
+            if sheet.defined_names:
+                names = sheet.defined_names.values()
+                for n in names:
+                    n.localSheetId = idx
+                defined_names.extend(names)
+            if sheet.auto_filter:
+                name = DefinedName(name='_FilterDatabase', localSheetId=idx, hidden=True)
+                name.value = f"{quoted}!{sheet.auto_filter}"
+                defined_names.append(name)
+            if sheet.print_titles:
+                name = DefinedName(name="Print_Titles", localSheetId=idx)
+                name.value = sheet.print_titles
+                defined_names.append(name)
+            if sheet.print_area:
+                name = DefinedName(name="Print_Area", localSheetId=idx)
+                name.value = sheet.print_area
+                defined_names.append(name)
+        self.package.definedNames = DefinedNameList(definedName=defined_names)
+
+    WorkbookWriter.write_names = write_names
+
+
+_patch_openpyxl_local_names()
+
+# Cột kết quả app được phép ghi (cột DataFrame -> cột Excel). Các cột khác không bao giờ bị ghi.
+RESULT_COLUMNS = {
+    'thang_tuoi': 'F',
+    'can_nang': 'H',
+    'execute_cn_tuoi': 'I',
+    'chieu_cao': 'J',
+    'execute_cc_tuoi': 'K',
+    'execute_cn_cc': 'L',
+}
+DATA_START_ROW = 7
+SUMMARY_FILE_NAME = 'Tổng hợp thống kê.xlsx'
+
+
+def result_path_for(path: str) -> str:
+    """'a/b/X.xlsx' -> 'a/b/X_ketqua.xlsx' (giữ đuôi, không phân biệt hoa thường)."""
+    root, ext = os.path.splitext(path)
+    return root + '_ketqua' + ext
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _save_workbook_safely(wb, path: str) -> None:
+    """Lưu ra file tạm, mở lại thử, rồi mới thay file đích -> lỗi giữa chừng không làm hỏng file."""
+    folder, name = os.path.split(os.path.abspath(path))
+    tmp = os.path.join(folder, f"~$app{os.getpid()}_{name}")
+    try:
+        wb.save(tmp)
+        check = openpyxl.load_workbook(tmp, read_only=True)
+        check.close()
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            raise PermissionError(f"Không ghi được '{name}': file đang mở trong Excel? Đóng file rồi chạy lại.")
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def write_columns_to_excel(
+    df: pd.DataFrame,
+    excel_path: str,
+    columns,
+    output_path: Optional[str] = None,
+    sheet_name: str = 'Sheet1',
+    data_start_row: int = DATA_START_ROW,
+    extra_sheets: Optional[dict] = None,
+) -> int:
+    """Ghi các cột kết quả vào file Excel trong MỘT lần mở/lưu. Trả số ô đã đổi.
+
+    - columns: danh sách (cột DataFrame, cột Excel), chỉ các cột này bị ghi.
+    - Ghi theo dòng Excel gốc của từng trẻ (cột '_excel_row' do loader tạo).
+    - Không ghi rỗng đè lên ô đang có dữ liệu; dòng mâu thuẫn -> ghi lý do (cell_value_to_write).
+    - Bỏ qua ô nằm trong vùng gộp (merged).
+    - output_path=None: ghi đè file gốc; khác -> file gốc giữ nguyên, kết quả ra file mới.
+    - extra_sheets: {tên sheet: DataFrame} ghi thêm (thay sheet cùng tên nếu có).
+    """
+    from process_helper import cell_value_to_write, _reasons_for, _is_blank
+
+    output_path = output_path or excel_path
+    wb = openpyxl.load_workbook(excel_path)
+    changed = 0
+    try:
+        if sheet_name not in wb.sheetnames:
+            raise ValueError(f"File không có sheet '{sheet_name}'")
+        ws = wb[sheet_name]
+        if '_excel_row' in df.columns:
+            rows = [int(r) for r in df['_excel_row']]
+        else:
+            rows = list(range(data_start_row, data_start_row + len(df)))
+
+        for df_col, excel_col in columns:
+            if df_col not in df.columns:
+                continue
+            col_idx = column_index_from_string(excel_col)
+            reasons = _reasons_for(df, df_col)
+            for r, value, reason in zip(rows, df[df_col].tolist(), reasons):
+                cell = ws.cell(row=r, column=col_idx)
+                if isinstance(cell, MergedCell):
+                    continue
+                if df_col == 'thang_tuoi' and not _is_blank(value):
+                    value = int(value)
+                write, new_value = cell_value_to_write(value, cell.value, reason)
+                if write and new_value != cell.value:
+                    cell.value = new_value
+                    changed += 1
+
+        for name, table in (extra_sheets or {}).items():
+            if table is None:
+                continue
+            if name in wb.sheetnames:
+                del wb[name]
+            ws_extra = wb.create_sheet(name)
+            for col_idx, col_name in enumerate(table.columns, start=1):
+                ws_extra.cell(row=1, column=col_idx, value=col_name)
+            for row_idx, row in enumerate(table.itertuples(index=False), start=2):
+                for col_idx, value in enumerate(row, start=1):
+                    if isinstance(value, np.generic):
+                        value = value.item()
+                    ws_extra.cell(row=row_idx, column=col_idx, value=value)
+
+        # Công thức (vd tháng tuổi cột F) mất giá trị đã tính khi lưu bằng openpyxl
+        # -> bảo Excel tính lại khi mở file.
+        wb.calculation.fullCalcOnLoad = True
+        _save_workbook_safely(wb, output_path)
+    finally:
+        wb.close()
+    return changed
 
 
 def convert_xls_to_xlsx(xls_path: str, overwrite: bool = False) -> str:
@@ -153,16 +306,26 @@ def load_cn_cc(file_path: str) -> pd.DataFrame:
 
 def load_danh_sach_can_do(file_path: str, sheet_name: str = 'Sheet1') -> pd.DataFrame:
     """Load danh sách cân đo trẻ em (format mới 2025)"""
-    df = pd.read_excel(file_path, sheet_name=sheet_name, skiprows=6, header=None)
-    
+    from process_helper import is_absent_text, month_age_from_formula, _is_blank
+
+    raw = pd.read_excel(file_path, sheet_name=sheet_name, skiprows=DATA_START_ROW - 1, header=None)
+    if raw.shape[1] < 12:
+        raw = raw.reindex(columns=range(12))
+
     # Cột: 0-STT, 1-Họ tên, 2-Nam, 3-Nữ, 4-Ngày sinh, 5-Tháng tuổi, 6-Họ tên mẹ, 
     #      7-Cân nặng, 8-TT CN/Tuổi, 9-Chiều cao, 10-TT CC/Tuổi, 11-CN/CC
-    df = df.iloc[:, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]
+    df = raw.iloc[:, list(range(12))].copy()
     
     df.columns = [
         'stt', 'ho_ten', 'nam', 'nu', 'ngay_sinh', 'thang_tuoi',
         'ho_ten_me', 'can_nang', 'execute_cn_tuoi', 'chieu_cao', 'execute_cc_tuoi', 'execute_cn_cc'
     ]
+    # Dòng Excel gốc của từng dòng (để ghi đúng chỗ kể cả khi bỏ dòng chữ chen giữa)
+    df['_excel_row'] = np.arange(len(df)) + DATA_START_ROW
+    # Chữ 'vắng' ở các cột từ M trở đi (ghi chú, ...)
+    extra = raw.iloc[:, 12:]
+    df['vang_cot_khac'] = [any(is_absent_text(v) for v in row)
+                           for row in extra.itertuples(index=False)] if extra.shape[1] else False
     
     # Loại bỏ các dòng không phải data (stt không phải số)
     stt_raw = df['stt']
@@ -183,29 +346,28 @@ def load_danh_sach_can_do(file_path: str, sheet_name: str = 'Sheet1') -> pd.Data
         is_text = pd.to_numeric(raw, errors='coerce').isna() & raw.notna() & (raw.astype(str).str.strip() != '')
         df[f'chu_{col}'] = np.where(is_text, raw.astype(str), '')
 
-    # Tạo cột note để lưu giá trị không hợp lệ
-    df['note'] = ''
-
-    # Lưu giá trị không hợp lệ vào cột note trước khi chuyển đổi
-    for col in ['can_nang', 'chieu_cao', 'thang_tuoi']:
-        # Tìm các giá trị không phải số
-        invalid_mask = pd.to_numeric(df[col], errors='coerce').isna() & df[col].notna()
-        # Copy giá trị không hợp lệ vào note
-        df.loc[invalid_mask, 'note'] = df.loc[invalid_mask, 'note'] + df.loc[invalid_mask, col].astype(str) + '; '
-    
     # Chuyển các cột số về đúng kiểu dữ liệu (giá trị không hợp lệ thành NaN)
     df['stt'] = pd.to_numeric(df['stt'], errors='coerce')
     df['thang_tuoi'] = pd.to_numeric(df['thang_tuoi'], errors='coerce')
     df['can_nang'] = pd.to_numeric(df['can_nang'], errors='coerce')
     df['chieu_cao'] = pd.to_numeric(df['chieu_cao'], errors='coerce')
-    
-    # Xóa dấu ; thừa ở cuối note
-    df['note'] = df['note'].str.rstrip('; ')
-    
-    # Thêm cột giới tính dựa trên cột nam/nu
-    df['gioi_tinh'] = df.apply(
-        lambda row: 'trai' if pd.notna(row['nam']) and row['nam'] == 'x' else 'gai', axis=1
-    )
+
+    # Cột F là công thức nhưng chưa có giá trị đã tính (file vừa được app/openpyxl lưu, chưa mở
+    # bằng Excel) -> tự tính theo đúng công thức đó (DATEDIF với ngày cân ghi trong công thức).
+    need = df['thang_tuoi'].isna() & df['ngay_sinh'].notna()
+    if need.any():
+        formulas = _read_column_values(file_path, sheet_name, 'F')
+        for i in df.index[need]:
+            m = month_age_from_formula(formulas.get(int(df.at[i, '_excel_row'])), df.at[i, 'ngay_sinh'])
+            if m is not None:
+                df.at[i, 'thang_tuoi'] = m
+
+    # Giới tính: đánh dấu (x, X, ...) ở cột Nam -> trai, ở cột Nữ -> gái.
+    # Không đánh dấu / đánh dấu cả hai -> tạm tính 'gai' như trước, kèm cờ để cảnh báo.
+    nam_mark = df['nam'].map(lambda v: not _is_blank(v))
+    nu_mark = df['nu'].map(lambda v: not _is_blank(v))
+    df['gioi_tinh'] = np.where(nam_mark & ~nu_mark, 'trai', 'gai')
+    df['gioi_tinh_khong_ro'] = (nam_mark == nu_mark).to_numpy()
     
     # Reset index
     df = df.reset_index(drop=True)
@@ -213,94 +375,70 @@ def load_danh_sach_can_do(file_path: str, sheet_name: str = 'Sheet1') -> pd.Data
     return df
 
 
+def _read_column_values(file_path: str, sheet_name: str, column: str) -> dict:
+    """{dòng Excel: giá trị/công thức gốc} của 1 cột (đọc công thức, không phải giá trị cache)."""
+    wb = openpyxl.load_workbook(file_path, read_only=True)
+    try:
+        ws = wb[sheet_name]
+        idx = column_index_from_string(column)
+        out = {}
+        for r, row in enumerate(ws.iter_rows(min_row=DATA_START_ROW, min_col=idx, max_col=idx, values_only=True),
+                                start=DATA_START_ROW):
+            out[r] = row[0] if row else None
+        return out
+    finally:
+        wb.close()
+
+
+def data_warnings(df: pd.DataFrame) -> list:
+    """Cảnh báo về dữ liệu đầu vào (chỉ trẻ thật, không vắng): thiếu giới tính, thiếu tháng tuổi."""
+    from process_helper import _absent_mask
+    real = (df['ho_ten'].notna() | df['ngay_sinh'].notna()).to_numpy() & ~_absent_mask(df)
+    out = []
+
+    def who(i):
+        stt = df.at[i, 'stt']
+        nm = df.at[i, 'ho_ten']
+        s = f"dòng {int(df.at[i, '_excel_row'])}" if '_excel_row' in df.columns else f"dòng {i}"
+        if pd.notna(stt):
+            s += f" (STT {int(stt) if float(stt).is_integer() else stt})"
+        if isinstance(nm, str) and nm.strip():
+            s += f" {nm.strip()}"
+        return s
+
+    if 'gioi_tinh_khong_ro' in df.columns:
+        for i in np.flatnonzero(real & df['gioi_tinh_khong_ro'].to_numpy(dtype=bool)):
+            out.append(f"{who(i)}: chưa đánh dấu giới tính rõ ràng (cột Nam/Nữ) -> đang tính là gái")
+    for i in np.flatnonzero(real & df['thang_tuoi'].isna().to_numpy()):
+        out.append(f"{who(i)}: không có tháng tuổi (thiếu/sai ngày sinh hoặc cột F) -> không chấm/điền")
+    return out
+
+
 def export_to_excel(
     df_result: pd.DataFrame,
     input_file: Optional[str] = None,
     output_file: Optional[str] = None,
-    data_start_row: int = 7,
+    data_start_row: int = DATA_START_ROW,
     sheet_name: Optional[str] = None,
     under5_table: Optional[pd.DataFrame] = None,
-    under5_sheet_name: str = 'Thong ke <5T'
-) -> None:
+    under5_sheet_name: str = 'Thong ke <5T',
+    columns=None,
+) -> int:
+    """Xuất kết quả ra file mới: bản sao file gốc + các cột kết quả (giữ nguyên mọi thứ khác).
+
+    columns: danh sách (cột DataFrame, cột Excel) cần ghi; None = cột cân/cao/tình trạng
+    (H, I, J, K, L), không ghi cột tháng tuổi F (thường là công thức).
     """
-    Copy file Excel gốc và ghi kết quả vào, giữ nguyên định dạng.
-    
-    Args:
-        df_result: DataFrame chứa kết quả cần ghi
-        input_file: File Excel gốc làm template
-        output_file: File Excel đầu ra (None = ghi đè file gốc)
-        data_start_row: Hàng bắt đầu ghi data (mặc định là 8)
-        sheet_name: Tên sheet (None = sheet đầu tiên)
-    """
-    # Nếu không có output_file, ghi đè file gốc
     if output_file is None:
-        output_file = input_file
-    
-    # Chuẩn hóa đường dẫn
-    input_file = os.path.normpath(input_file)
-    output_file = os.path.normpath(output_file)
-    
-    # Copy file gốc sang file mới (giữ nguyên định dạng)
-    if input_file != output_file:
-        shutil.copy2(input_file, output_file)
-    
-    # Mở file bằng openpyxl
-    wb = openpyxl.load_workbook(output_file)
-    ws = wb.active if sheet_name is None else wb[sheet_name]
-    
-    # Mapping cột DataFrame -> cột Excel (format mới 2025)
-    column_mapping = {
-        'stt': 'A',
-        'ho_ten': 'B',
-        'nam': 'C',
-        'nu': 'D',
-        'ngay_sinh': 'E',
-        'thang_tuoi': 'F',
-        'ho_ten_me': 'G',
-        'can_nang': 'H',
-        'execute_cn_tuoi': 'I',
-        'chieu_cao': 'J',
-        'execute_cc_tuoi': 'K',
-        'execute_cn_cc': 'L',
-        'note': 'M',
-    }
-    
-    from process_helper import cell_value_to_write, _reasons_for
-
-    reasons = {c: _reasons_for(df_result, c) for c in ('can_nang', 'chieu_cao')}
-
-    # Ghi từng dòng data
-    for pos, (idx, row) in enumerate(df_result.iterrows()):
-        excel_row = int(data_start_row) + int(idx)
-
-        for col_name, excel_col in column_mapping.items():
-            if col_name in row.index:
-                value = row[col_name]
-                target = ws[f"{excel_col}{excel_row}"]
-                if col_name in ['stt', 'thang_tuoi'] and pd.notna(value):
-                    value = int(value)
-                reason = reasons[col_name][pos] if col_name in reasons else ''
-                # Không ghi rỗng đè lên chữ đã có ('Vắng', 'sdd'...); dòng mâu thuẫn -> ghi lý do
-                write, cell_value = cell_value_to_write(value, target.value, reason)
-                if write:
-                    target.value = cell_value
-    
-    # Lưu file
-    # Thêm sheet thống kê <5T nếu có
-    if under5_table is not None:
-        if under5_sheet_name in wb.sheetnames:
-            del wb[under5_sheet_name]
-        ws_stat = wb.create_sheet(under5_sheet_name)
-        # Header
-        for col_idx, col_name in enumerate(under5_table.columns, start=1):
-            ws_stat.cell(row=1, column=col_idx, value=col_name)
-        # Data
-        for row_idx, row in enumerate(under5_table.itertuples(index=False), start=2):
-            for col_idx, value in enumerate(row, start=1):
-                ws_stat.cell(row=row_idx, column=col_idx, value=value)
-
-    wb.save(output_file)
-    wb.close()
+        output_file = result_path_for(input_file)
+    if _same_path(input_file, output_file):
+        raise ValueError(f"File xuất trùng file gốc: {output_file}")
+    if columns is None:
+        columns = [(c, x) for c, x in RESULT_COLUMNS.items() if c != 'thang_tuoi']
+    extra = {under5_sheet_name: under5_table} if under5_table is not None else None
+    return write_columns_to_excel(df_result, input_file, columns, output_path=output_file,
+                                  sheet_name=sheet_name or 'Sheet1', data_start_row=data_start_row,
+                                  extra_sheets=extra)
 
 
 def build_under5_statistics_table(summary: dict) -> pd.DataFrame:

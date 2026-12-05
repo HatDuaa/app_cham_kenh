@@ -15,23 +15,45 @@ def _strip_accents(s) -> str:
 
 
 def _apply_score(computed, orig_series, measured_mask):
-    """Chỉ ghi trạng thái tính được cho dòng CÓ số đo; dòng KHÔNG có số đo giữ NGUYÊN
-    giá trị gốc (không ghi đè '' lên trạng thái/chữ 'Vắng' đã có)."""
+    """Chỉ ghi trạng thái tính được cho dòng CÓ số đo VÀ chấm được (có tháng tuổi, nằm trong
+    bảng WHO). Còn lại giữ NGUYÊN giá trị gốc (không ghi '' đè lên trạng thái/chữ 'Vắng')."""
     orig = orig_series.to_numpy()
-    return np.where(np.asarray(measured_mask), np.asarray(computed, dtype=object), orig)
+    computed = np.asarray(computed, dtype=object)
+    use = np.asarray(measured_mask, dtype=bool) & (computed != '')
+    return np.where(use, computed, orig)
+
+
+_NAME_COLUMNS = ('ho_ten', 'ho_ten_me')
+_ABSENT_WORD = re.compile(r'(?<![a-z0-9])vang(?![a-z0-9])')
+_ABSENT_WORD_EXACT = re.compile(r'(?<!\w)vắng(?!\w)')
+
+
+def is_absent_text(value, name_column: bool = False) -> bool:
+    """Ô có chữ 'vắng' (đứng riêng thành 1 từ, mọi kiểu hoa/thường).
+    Cột họ tên: phải đúng dấu 'vắng' để không nhầm với họ/tên 'Vàng'.
+    Cột khác: không phân biệt dấu ('vang', 'Vắng', 'VẮNG MẶT'...)."""
+    if not isinstance(value, str):
+        return False
+    if name_column:
+        return _ABSENT_WORD_EXACT.search(unicodedata.normalize('NFC', value).lower()) is not None
+    return _ABSENT_WORD.search(_strip_accents(value)) is not None
 
 
 def _absent_mask(df: pd.DataFrame) -> np.ndarray:
-    """Trẻ VẮNG MẶT: có chữ 'vắng' (mọi biến thể dấu/hoa thường: vang, vắng, Vắng, VẮNG...)
-    ở BẤT KỲ cột nào được load lên. Trả mảng bool theo thứ tự dòng của df."""
-    absent = pd.Series(False, index=df.index)
+    """Trẻ VẮNG MẶT: có chữ 'vắng' ở một ô của dòng (cột dữ liệu A-L, và cột M trở đi qua
+    cột 'vang_cot_khac' do loader tính; chữ gốc ô cân/cao ở 'chu_...'). Bỏ qua cột lý do của app.
+    Trả mảng bool theo thứ tự dòng của df."""
+    absent = np.zeros(len(df), dtype=bool)
     for c in df.columns:
+        if str(c).startswith(('ly_do', '_')):
+            continue
         col = df[c]
         if col.dtype == object:  # chỉ xét cột chứa text
-            absent = absent | col.map(
-                lambda v: isinstance(v, str) and 'vang' in _strip_accents(v)
-            )
-    return absent.to_numpy()
+            name_col = c in _NAME_COLUMNS
+            absent |= col.map(lambda v: is_absent_text(v, name_col)).to_numpy(dtype=bool)
+    if 'vang_cot_khac' in df.columns:
+        absent |= df['vang_cot_khac'].fillna(False).to_numpy(dtype=bool)
+    return absent
 
 
 # Lý do app ghi vào ô cân/cao khi bỏ qua dòng mâu thuẫn. Lần chạy sau nhận ra tiền tố này
@@ -53,22 +75,78 @@ def _skip_mask(df: pd.DataFrame) -> np.ndarray:
     return skip
 
 
-def calculate_month_age(birth_date: datetime, target_date: datetime) -> Optional[int]:
-    if pd.isna(birth_date):
+def to_date(value) -> Optional[pd.Timestamp]:
+    """Đọc 1 ô ngày: datetime, số serial Excel, hoặc chữ dạng ngày/tháng/năm (kiểu Việt Nam).
+    Không đọc được -> None (không làm hỏng cả file)."""
+    if value is None or isinstance(value, bool):
         return None
-    
-    birth = pd.to_datetime(birth_date)
-    target = pd.to_datetime(target_date)
-    
-    # Tính số tháng (chỉ quan tâm năm và tháng)
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return None if pd.isna(value) else pd.Timestamp(value)
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        f = float(value)
+        if np.isnan(f) or not (1 <= f <= 2958465):
+            return None
+        return pd.Timestamp('1899-12-30') + pd.Timedelta(days=int(f))  # số serial ngày của Excel
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        ts = pd.to_datetime(s, dayfirst=not re.match(r'^\d{4}-', s), errors='coerce')
+        return None if pd.isna(ts) else pd.Timestamp(ts)
+    ts = pd.to_datetime(value, errors='coerce')
+    return None if pd.isna(ts) else pd.Timestamp(ts)
+
+
+def completed_months(birth: pd.Timestamp, target: pd.Timestamp) -> int:
+    """Số tháng tròn như DATEDIF(birth, target, "m") của Excel."""
     months = (target.year - birth.year) * 12 + (target.month - birth.month)
-    
+    if target.day < birth.day:
+        months -= 1
+    return months
+
+
+def calculate_month_age(birth_date, target_date) -> Optional[int]:
+    """Tháng tuổi theo đúng công thức cột F của danh sách:
+    =IF(DAY(E)=31, DATEDIF(E, ngày cân, "m")+1, DATEDIF(E, ngày cân, "m")).
+    Thiếu/sai ngày sinh, hoặc sinh sau ngày cân -> None."""
+    birth, target = to_date(birth_date), to_date(target_date)
+    if birth is None or target is None or birth > target:
+        return None
+    months = completed_months(birth, target)
+    if birth.day == 31:
+        months += 1
+    return months
+
+
+_DATEDIF_RE = re.compile(r'DATEDIF\(\s*\$?[A-Z]{1,3}\$?\d+\s*,\s*"([^"]+)"\s*,\s*"m"\s*\)', re.I)
+_DAY31_RE = re.compile(r'DAY\(\s*\$?[A-Z]{1,3}\$?\d+\s*\)\s*=\s*31', re.I)
+
+
+def month_age_from_formula(formula, birth_value) -> Optional[int]:
+    """Tính tháng tuổi đúng như công thức cột F (=DATEDIF(E7,"1/12/2026","m"), có thể kèm
+    +1 khi DAY(E7)=31) khi ô chưa có giá trị đã tính. Ngày trong công thức đọc kiểu ngày/tháng/năm.
+    Công thức dạng khác -> None."""
+    if not isinstance(formula, str):
+        return None
+    m = _DATEDIF_RE.search(formula)
+    if not m:
+        return None
+    birth, target = to_date(birth_value), to_date(m.group(1))
+    if birth is None or target is None or birth > target:
+        return None
+    months = completed_months(birth, target)
+    if _DAY31_RE.search(formula) and birth.day == 31:
+        months += 1
     return months
 
 
 def apply_month_age(df: pd.DataFrame, target_date, birth_col: str = 'ngay_sinh', result_col: str = 'thang_tuoi') -> pd.DataFrame:
+    """Tính lại tháng tuổi. Dòng không tính được (thiếu/sai ngày sinh) giữ nguyên số đang có."""
     df = df.copy()
-    df[result_col] = df[birth_col].apply(lambda x: calculate_month_age(x, target_date))
+    computed = pd.to_numeric(df[birth_col].map(lambda x: calculate_month_age(x, target_date)), errors='coerce')
+    if result_col in df.columns:
+        computed = computed.where(computed.notna(), pd.to_numeric(df[result_col], errors='coerce'))
+    df[result_col] = computed
     return df
 
 
@@ -170,9 +248,15 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
             merged = merged.drop(columns=['gioi_tinh_ref'], errors='ignore')
             results.append(merged)
     
-    # Gộp lại với những hàng không có chiều cao
+    # Gộp lại với những hàng không chấm được: không có chiều cao, hoặc thiếu tháng tuổi
+    results.append(df_with_height[df_with_height['thang_tuoi'].isna()])
     results.append(df_without_height)
     df = pd.concat(results, ignore_index=True)
+    for c in ['minus_3sd', 'minus_2sd', 'plus_2sd', 'plus_3sd']:
+        if c not in df.columns:  # không dòng nào tra được bảng -> vẫn có cột để chấm ra ''
+            df[c] = np.nan
+    if len(df) != len(df_children):
+        raise RuntimeError(f"Chấm CN/CC: số dòng thay đổi ({len(df_children)} -> {len(df)})")
     
     conditions = [
         df['can_nang'] < df['minus_3sd'],
@@ -191,7 +275,7 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
         df['execute_cn_cc'] = computed
 
     # Bỏ các cột tham chiếu
-    df = df.drop(columns=df_weight_by_height_0_2.columns.difference(['chieu_cao', 'gioi_tinh']))
+    df = df.drop(columns=df_weight_by_height_0_2.columns.difference(['chieu_cao', 'gioi_tinh']), errors='ignore')
     
     # Trả về đúng thứ tự dòng gốc
     df = df.sort_values('_row_order').drop(columns=['_row_order']).reset_index(drop=True)
@@ -656,6 +740,7 @@ def fill_cn_cc(
 
     stt_arr = col('stt')
     name_arr = col('ho_ten')
+    birth_arr = col('ngay_sinh')
     cc_st, cn_st, cncc_st = col('execute_cc_tuoi'), col('execute_cn_tuoi'), col('execute_cn_cc')
     text_cn, text_cc = col('chu_can_nang', ''), col('chu_chieu_cao', '')
     reasons = np.array([''] * n, dtype=object)
@@ -680,6 +765,8 @@ def fill_cn_cc(
             continue
         tt, g = tt_arr[i], g_arr[i]
         if np.isnan(tt):
+            if isinstance(name_arr[i], str) and name_arr[i].strip() or not pd.isna(birth_arr[i]):
+                warnings.append(f"{label(i)}: không có tháng tuổi -> chưa điền (kiểm tra ngày sinh / cột F)")
             continue
 
         cc_f = _field('CC/tuổi', cc_st[i], has_cc, blank_flexible)
@@ -733,18 +820,31 @@ def _reasons_for(df: pd.DataFrame, df_column: str) -> list:
             for r, o in zip(df['ly_do_bo_qua'], df['ly_do_o'])]
 
 
+def _is_blank(v) -> bool:
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return not v.strip()
+    try:
+        return bool(pd.isna(v))
+    except (TypeError, ValueError):
+        return False
+
+
 def cell_value_to_write(value, old, reason: str = ''):
     """Quyết định ghi gì vào 1 ô. Trả (có_ghi, giá_trị).
     - Ô trống trong df + có lý do bỏ qua -> ghi 'MÂU THUẪN: ...'.
-    - KHÔNG ghi rỗng/lý do đè lên chữ người dùng đã ghi (vd 'Vắng', 'sdd', công thức);
-      lý do cũ của app thì được thay."""
-    if pd.isna(value) and reason:
+    - KHÔNG ghi rỗng/lý do đè lên bất cứ gì ô đang có (chữ 'Vắng', 'sdd', số, công thức);
+      chỉ lý do cũ do app ghi là được thay/xoá."""
+    if _is_blank(value) and reason:
         value = CONFLICT_PREFIX + reason
     is_note = isinstance(value, str) and is_conflict_note(value)
-    if pd.isna(value) or is_note:
-        if isinstance(old, str) and old.strip() and not is_conflict_note(old):
+    if _is_blank(value) or is_note:
+        if not _is_blank(old) and not is_conflict_note(old):
             return False, old
         return True, (value if is_note else None)
+    if isinstance(value, np.generic):
+        value = value.item()
     return True, value
 
 
@@ -760,6 +860,20 @@ def summary_statistics(df: pd.DataFrame, max_months: Optional[int] = None) -> di
         df_filtered = df[df['thang_tuoi'] <= max_months].copy()
     else:
         df_filtered = df.copy()
+
+    # Nhãn ghi kiểu khác nhưng rõ mức ('-2', '-2sd', 'bt', '+3'...) -> nhãn chuẩn để đếm.
+    # Chữ không rõ mức ('sdd', 'béo phì') hoặc không hiểu -> không đếm, báo số lượng.
+    unclear = 0
+    for c, measure in (('execute_cn_tuoi', ['can_nang']), ('execute_cc_tuoi', ['chieu_cao']),
+                       ('execute_cn_cc', ['can_nang', 'chieu_cao'])):
+        if c not in df_filtered.columns:
+            df_filtered[c] = ''
+            continue
+        labels = df_filtered[c].map(normalize_status)
+        df_filtered[c] = [lb[0] if isinstance(lb, list) and len(lb) == 1 else v
+                          for lb, v in zip(labels, df_filtered[c])]
+        measured = df_filtered[measure].notna().all(axis=1)
+        unclear += int((measured & labels.map(lambda lb: lb is None or (isinstance(lb, list) and len(lb) > 1))).sum())
     
     # === TỔNG SỐ TRẺ ===
     total = len(df_filtered)
@@ -835,6 +949,7 @@ def summary_statistics(df: pd.DataFrame, max_months: Optional[int] = None) -> di
     beo_phi_cn_tuoi_gai = len(beo_phi_cn_tuoi[beo_phi_cn_tuoi['gioi_tinh'] == 'gai'])
     
     result = {
+        'nhan_khong_ro': unclear,  # số ô tình trạng (của trẻ có số đo) không đếm được
         'tong_so_tre': {'tong': total, 'trai': total_trai, 'gai': total_gai},
         'tre_duoc_can': {
             'tong': len(df_can), 'trai': can_trai, 'gai': can_gai,
@@ -1062,28 +1177,6 @@ def write_column_to_excel(
         start_row: Hàng bắt đầu ghi (mặc định là 7)
         sheet_name: Tên sheet (mặc định là 'Sheet1')
     """
-    # Load workbook - giữ nguyên format
-    wb = load_workbook(excel_path)
-    ws = wb[sheet_name]
-    
-    if ws is None:
-        wb.close()
-        raise ValueError("Not found sheet in Excel file.")
-    
-    # Lấy dữ liệu từ DataFrame
-    data = df[df_column].tolist()
-    reasons = _reasons_for(df, df_column)
-
-    # Ghi từng giá trị vào Excel - chỉ thay đổi value, giữ nguyên format của cell
-    for i, value in enumerate(data):
-        row = start_row + i
-        cell = ws[f"{excel_column}{row}"]
-        write, new_value = cell_value_to_write(value, cell.value, reasons[i])
-        if write:
-            cell.value = new_value
-
-    # Lưu file
-    wb.save(excel_path)
-    wb.close()
-    
-    print(f"Đã ghi {len(data)} giá trị từ cột '{df_column}' vào cột {excel_column} (từ hàng {start_row})")
+    from excel_file_helper import write_columns_to_excel
+    write_columns_to_excel(df, excel_path, [(df_column, excel_column)],
+                           sheet_name=sheet_name, data_start_row=start_row)
