@@ -1,4 +1,5 @@
 from typing import Optional
+from itertools import product
 import re
 import pandas as pd
 import numpy as np
@@ -459,8 +460,9 @@ def _cncc_thresholds(height, tt, g, t02, t25):
     return (r['minus_3sd'], r['minus_2sd'], r['plus_2sd'], r['plus_3sd'])
 
 
-# Thứ tự thử khi chỉ tiêu KHÔNG bị ràng buộc (ô trạng thái trống nhưng số đo của nó có sẵn).
+# Nhãn theo thứ tự ưu tiên (BT trước) và "độ lệch" khỏi BT của từng nhãn.
 _ALL_LABELS = ['BT', '-2 SD', '+2 SD', '-3 SD', '+3 SD']
+_DEVIATION_COST = {'BT': 0, '-2 SD': 1, '+2 SD': 1, '-3 SD': 2, '+3 SD': 2}
 
 
 def _fmt_value(v):
@@ -470,22 +472,35 @@ def _fmt_value(v):
     return str(v).strip()
 
 
-def _field(name, value, measured):
-    """Chỉ tiêu -> (tên, chữ gốc, nhãn chấp nhận | None nếu không hiểu chữ).
-    Ô trống: số đo quyết định chỉ tiêu này CÓ SẴN -> không ràng buộc; app phải điền -> BẮT BUỘC BT."""
+def _field(name, value, measured, blank_flexible=False):
+    """Chỉ tiêu -> (tên, chữ gốc, nhãn chấp nhận | None nếu không hiểu chữ, loại).
+    loại: 'written' (chữ đã ghi, bắt buộc thỏa) | 'free' (trống, số đo của nó có sẵn -> không ràng buộc)
+          | 'blank' (trống, app phải điền -> BT; blank_flexible thì ưu tiên BT nhưng được lệch)."""
     opts = normalize_status(value)
-    if opts is None:
-        return name, value, None
-    if not opts:
-        opts = list(_ALL_LABELS) if measured else ['BT']
-    return name, value, opts
+    if opts is None or opts:
+        return name, value, opts, 'written'
+    if measured:
+        return name, value, list(_ALL_LABELS), 'free'
+    return name, value, (list(_ALL_LABELS) if blank_flexible else ['BT']), 'blank'
 
 
 def _describe(field):
-    name, value, _ = field
-    if normalize_status(value):
+    name, value, opts, kind = field
+    if kind == 'written':
         return f"{name} ghi '{_fmt_value(value)}'"
-    return f"{name} trống (=BT)"
+    return f"{name} trống" + (" (=BT)" if opts == ['BT'] else "")
+
+
+def _ranked_combos(fields):
+    """Mọi tổ hợp nhãn của các chỉ tiêu, xếp: ô trống lệch BT ít nhất, rồi tới thứ tự ưu tiên
+    của chữ tổ hợp (sdd -> -2 trước -3)."""
+    combos = []
+    for labels in product(*(f[2] for f in fields)):
+        cost = sum(_DEVIATION_COST[lb] for lb, f in zip(labels, fields) if f[3] != 'written')
+        pref = sum(f[2].index(lb) for lb, f in zip(labels, fields) if f[3] == 'written')
+        combos.append((cost, pref, labels))
+    combos.sort(key=lambda c: (c[0], c[1]))
+    return [c[2] for c in combos]
 
 
 def _band_center(lo, hi):
@@ -496,45 +511,73 @@ def _band_center(lo, hi):
     return (lo + hi) / 2
 
 
-def _solve_row(cc_val, cn_val, cc_opts, cn_opts, cncc_opts, hthr, wthr, tt, g, t02, t25):
-    """Tìm (cao, cân) thỏa cả CC/tuổi, CN/tuổi, CN/CC; số đo có sẵn giữ nguyên.
-    Chiều cao điền ưu tiên giữa band (gần trung vị), cân nặng giữa band giao. None nếu không có."""
-    if not np.isnan(cc_val):
-        if _classify_sd(cc_val, *hthr) not in cc_opts:
-            return None
-        heights = [cc_val]
-    else:
-        tbl = t02 if tt <= 24 else t25
-        grid = tbl[tbl['gioi_tinh'] == g]['chieu_cao'].to_numpy(dtype='float64')
-        heights = []
-        for cc_t in cc_opts:
-            center = _band_center(*_band_sd(cc_t, *hthr))
-            cand = [float(h) for h in grid if _classify_sd(h, *hthr) == cc_t]
-            heights += sorted(cand, key=lambda h: abs(h - center))
-    if not np.isnan(cn_val) and _classify_sd(cn_val, *wthr) not in cn_opts:
+def _pick_value(label, thr, step=None):
+    """1 giá trị giữa band của nhãn (làm tròn bước `step` nếu vẫn đúng band); None nếu không được."""
+    v = _pick_in_band(*_band_sd(label, *thr))
+    if v is None:
         return None
-    for h in heights:
-        cthr = _cncc_thresholds(h, tt, g, t02, t25)
-        if cthr is None:
-            continue
-        if not np.isnan(cn_val):
-            if _classify_sd(cn_val, *cthr) in cncc_opts:
-                return round(h, 1), cn_val
-            continue
-        for cn_t in cn_opts:
-            for cncc_t in cncc_opts:
-                band = _intersect_band(_band_sd(cncc_t, *cthr), _band_sd(cn_t, *wthr))
-                if not band:
-                    continue
-                w = _pick_in_band(*band)
-                # Kiểm chứng (tránh lệch do làm tròn): W thỏa cả CN/CC lẫn CN/tuổi
-                if w is not None and _classify_sd(w, *cthr) == cncc_t and _classify_sd(w, *wthr) == cn_t:
-                    return round(h, 1), w
+    if step:
+        r = round(round(v / step) * step, 1)
+        if _classify_sd(r, *thr) == label:
+            return r
+    return v if _classify_sd(v, *thr) == label else None
+
+
+def _fix_measured(field, val, thr):
+    """Số đo có sẵn -> chỉ tiêu cố định ở nhãn thực tế; None nếu không khớp chữ đã ghi."""
+    if np.isnan(val):
+        return field
+    got = _classify_sd(val, *thr)
+    if got not in field[2]:
+        return None
+    return field[0], field[1], [got], 'free'
+
+
+def _solve_row(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, tt, g, t02, t25):
+    """Tìm (cao, cân) thỏa các chỉ tiêu; số đo có sẵn giữ nguyên. cncc_f None -> không xét CN/CC.
+    Số điền nằm giữa band (gần trung vị). None nếu không có."""
+    cc_f = _fix_measured(cc_f, cc_val, hthr)
+    cn_f = _fix_measured(cn_f, cn_val, wthr)
+    if cc_f is None or cn_f is None:
+        return None
+
+    if cncc_f is None:
+        for cc_t, cn_t in _ranked_combos([cc_f, cn_f]):
+            h = cc_val if not np.isnan(cc_val) else _pick_value(cc_t, hthr, step=0.5)
+            w = cn_val if not np.isnan(cn_val) else _pick_value(cn_t, wthr)
+            if h is not None and w is not None:
+                return h, w
+        return None
+
+    tbl = t02 if tt <= 24 else t25
+    grid = tbl[tbl['gioi_tinh'] == g]['chieu_cao'].to_numpy(dtype='float64')
+    for cc_t, cn_t, cncc_t in _ranked_combos([cc_f, cn_f, cncc_f]):
+        if not np.isnan(cc_val):
+            heights = [cc_val]
+        else:
+            center = _band_center(*_band_sd(cc_t, *hthr))
+            heights = sorted((float(h) for h in grid if _classify_sd(h, *hthr) == cc_t),
+                             key=lambda h: abs(h - center))
+        for h in heights:
+            cthr = _cncc_thresholds(h, tt, g, t02, t25)
+            if cthr is None:
+                continue
+            if not np.isnan(cn_val):
+                if _classify_sd(cn_val, *cthr) == cncc_t:
+                    return round(h, 1), cn_val
+                continue
+            band = _intersect_band(_band_sd(cncc_t, *cthr), _band_sd(cn_t, *wthr))
+            if not band:
+                continue
+            w = _pick_in_band(*band)
+            # Kiểm chứng (tránh lệch do làm tròn): W thỏa cả CN/CC lẫn CN/tuổi
+            if w is not None and _classify_sd(w, *cthr) == cncc_t and _classify_sd(w, *wthr) == cn_t:
+                return round(h, 1), w
     return None
 
 
-def _conflict_reason(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, solve):
-    """Giải thích vì sao không có bộ số thỏa cả 3 chỉ tiêu."""
+def _measured_mismatch(cc_val, cn_val, cc_f, cn_f, hthr, wthr):
+    """Số đo có sẵn ra nhãn khác chữ đã ghi -> câu mô tả; None nếu khớp."""
     if not np.isnan(cc_val):
         got = _classify_sd(cc_val, *hthr)
         if got not in cc_f[2]:
@@ -543,6 +586,14 @@ def _conflict_reason(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, solve):
         got = _classify_sd(cn_val, *wthr)
         if got not in cn_f[2]:
             return f"cân nặng có sẵn {_fmt_value(cn_val)} kg ra CN/tuổi {got}, nhưng {_describe(cn_f)}"
+    return None
+
+
+def _conflict_reason(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, solve):
+    """Giải thích vì sao không có bộ số thỏa các chỉ tiêu (chế độ có xét CN/CC)."""
+    mismatch = _measured_mismatch(cc_val, cn_val, cc_f, cn_f, hthr, wthr)
+    if mismatch:
+        return mismatch
     if not np.isnan(cc_val):
         return (f"với chiều cao có sẵn {_fmt_value(cc_val)} cm, không có số cân nào thỏa cùng lúc "
                 f"{_describe(cn_f)} và {_describe(cncc_f)}")
@@ -550,9 +601,10 @@ def _conflict_reason(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, solve):
         return (f"với cân nặng có sẵn {_fmt_value(cn_val)} kg, không có chiều cao nào thỏa cùng lúc "
                 f"{_describe(cc_f)} và {_describe(cncc_f)}")
     # Thiếu cả 2 số đo: tìm cặp chỉ tiêu tự mâu thuẫn (bỏ ràng buộc chỉ tiêu còn lại)
-    if solve(_ALL_LABELS, cn_f[2], cncc_f[2]) is None:
+    free = lambda f: (f[0], f[1], list(_ALL_LABELS), 'free')
+    if solve(free(cc_f), cn_f, cncc_f) is None:
         return f"{_describe(cn_f)} và {_describe(cncc_f)} không thể cùng đúng"
-    if solve(cc_f[2], _ALL_LABELS, cncc_f[2]) is None:
+    if solve(cc_f, free(cn_f), cncc_f) is None:
         return f"{_describe(cc_f)} và {_describe(cncc_f)} không thể cùng đúng"
     return (f"không có bộ cân/cao nào thỏa cùng lúc {_describe(cn_f)}, {_describe(cc_f)} "
             f"và {_describe(cncc_f)}")
@@ -564,27 +616,30 @@ def fill_cn_cc(
     df_weight_by_height_2_5: pd.DataFrame,
     df_height_by_age: pd.DataFrame,
     df_weight_by_age: pd.DataFrame,
+    use_cncc: bool = False,
+    blank_flexible: bool = False,
 ):
     """
-    Điền chiều cao và/hoặc cân nặng còn TRỐNG sao cho thỏa ĐỒNG THỜI cả 3 chỉ tiêu:
-    CC/tuổi (execute_cc_tuoi), CN/tuổi (execute_cn_tuoi) và CN/CC (execute_cn_cc).
+    Điền chiều cao và/hoặc cân nặng còn TRỐNG theo chữ tình trạng đã ghi.
 
-    Quy tắc:
-    - Xét dòng thiếu 1 hoặc cả 2 số đo; số đo có sẵn giữ nguyên và phải khớp chữ đã ghi.
+    - Luôn xét CN/tuổi (execute_cn_tuoi) và CC/tuổi (execute_cc_tuoi). use_cncc=True -> xét thêm
+      CN/CC (execute_cn_cc): cân và cao phải thỏa CẢ 3 cùng lúc.
     - Chữ ghi tay chuẩn hóa qua normalize_status ('sdd' = -2/-3 SD, 'phì' = +2/+3 SD, '-2'...),
       BẮT BUỘC thỏa; tổ hợp thì ưu tiên mức nhẹ.
-    - Ô trạng thái trống: nếu app phải điền số đo quyết định nó -> BẮT BUỘC BT;
-      nếu số đo đó có sẵn -> không ràng buộc.
-    - Không có bộ số thỏa (mâu thuẫn) -> KHÔNG điền, ghi lý do vào cột 'ly_do_bo_qua'
-      (ô sẽ ghi lý do: 'ly_do_o' = can_nang/chieu_cao) và vào danh sách lỗi.
+    - Ô tình trạng trống mà app phải điền số đo quyết định nó -> BT. blank_flexible=True -> ưu tiên BT
+      nhưng được lệch (ít nhất có thể) khi chữ đã ghi bắt buộc (chỉ có tác dụng khi use_cncc).
+      Trống mà số đo của nó có sẵn -> không ràng buộc.
+    - Số đo có sẵn giữ nguyên. Không khớp chữ đã ghi: use_cncc -> mâu thuẫn (bỏ qua dòng);
+      không xét CN/CC -> chỉ cảnh báo (không ảnh hưởng số còn lại), vẫn điền số còn thiếu.
+    - Mâu thuẫn -> KHÔNG điền, lý do vào cột 'ly_do_bo_qua' (ô ghi lý do: 'ly_do_o') + danh sách lỗi.
     - Bỏ qua: trẻ vắng, dòng thiếu tháng tuổi, ô cân/cao đang chứa chữ người dùng ghi (báo lỗi).
 
-    Trả về: (df đã điền, danh sách chuỗi lỗi).
+    Trả về: (df đã điền, danh sách lỗi = dòng bị bỏ qua, danh sách cảnh báo).
     """
-    errors = []
+    errors, warnings = [], []
     needed = ['chieu_cao', 'can_nang', 'thang_tuoi', 'gioi_tinh']
     if any(c not in df_children.columns for c in needed):
-        return df_children, errors
+        return df_children, errors, warnings
 
     df = df_children.copy()
     absent = _absent_mask(df)
@@ -627,13 +682,13 @@ def fill_cn_cc(
         if np.isnan(tt):
             continue
 
-        cc_f = _field('CC/tuổi', cc_st[i], has_cc)
-        cn_f = _field('CN/tuổi', cn_st[i], has_cn)
-        cncc_f = _field('CN/CC', cncc_st[i], False)
+        cc_f = _field('CC/tuổi', cc_st[i], has_cc, blank_flexible)
+        cn_f = _field('CN/tuổi', cn_st[i], has_cn, blank_flexible)
+        cncc_f = _field('CN/CC', cncc_st[i], False, blank_flexible) if use_cncc else None
         target = 'can_nang' if not has_cn else 'chieu_cao'
 
         reason = None
-        unknown = [f for f in (cn_f, cc_f, cncc_f) if f[2] is None]
+        unknown = [f for f in (cn_f, cc_f, cncc_f) if f is not None and f[2] is None]
         hthr = _age_thresholds(df_height_by_age, tt, g)
         wthr = _age_thresholds(df_weight_by_age, tt, g)
         if unknown:
@@ -641,13 +696,23 @@ def fill_cn_cc(
         elif hthr is None or wthr is None:
             reason = f"không có chuẩn WHO cho {_fmt_value(tt)} tháng tuổi"
         else:
+            if not use_cncc:
+                # Cân và cao độc lập: số đo có sẵn lệch chữ ghi chỉ cảnh báo, vẫn điền số còn thiếu
+                mismatch = _measured_mismatch(cc[i], cn[i], cc_f, cn_f, hthr, wthr)
+                if mismatch:
+                    warnings.append(f"{label(i)}: {mismatch} (vẫn điền số còn thiếu)")
+                    cc_f = cc_f[:2] + (list(_ALL_LABELS), 'free') if has_cc else cc_f
+                    cn_f = cn_f[:2] + (list(_ALL_LABELS), 'free') if has_cn else cn_f
+
             def solve(cc_o, cn_o, cncc_o):
                 return _solve_row(cc[i], cn[i], cc_o, cn_o, cncc_o, hthr, wthr, tt, g, t02, t25)
-            found = solve(cc_f[2], cn_f[2], cncc_f[2])
-            if found is None:
+            found = solve(cc_f, cn_f, cncc_f)
+            if found is not None:
+                cc[i], cn[i] = found
+            elif use_cncc:
                 reason = _conflict_reason(cc[i], cn[i], cc_f, cn_f, cncc_f, hthr, wthr, solve)
             else:
-                cc[i], cn[i] = found
+                reason = (f"không tìm được số thỏa {_describe(cn_f)} và {_describe(cc_f)}")
 
         if reason:
             reasons[i], reason_col[i] = reason, target
@@ -657,7 +722,7 @@ def fill_cn_cc(
     df['can_nang'] = cn
     df['ly_do_bo_qua'] = reasons
     df['ly_do_o'] = reason_col
-    return df, errors
+    return df, errors, warnings
 
 
 def _reasons_for(df: pd.DataFrame, df_column: str) -> list:

@@ -77,6 +77,8 @@ class AppUI:
         self.var_fill_cc_normal = tk.BooleanVar()
         self.var_fill_cn_normal = tk.BooleanVar()
         self.var_fill_cn_cc = tk.BooleanVar()
+        self.var_fill_use_cncc = tk.BooleanVar()        # mặc định: chỉ theo CN/tuổi + CC/tuổi
+        self.var_fill_blank_flexible = tk.BooleanVar()  # mặc định: ô tình trạng trống = BT bắt buộc
         self.var_export = tk.BooleanVar()
         self.var_overwrite = tk.BooleanVar()
         self.var_summary_2 = tk.BooleanVar()
@@ -103,10 +105,12 @@ class AppUI:
         ttk.Checkbutton(row2b, text="Điền CC bình thường (chưa có số & TT)", variable=self.var_fill_cc_normal).pack(side="left", padx=20)
         ttk.Checkbutton(row2b, text="Điền CN bình thường (chưa có số & TT)", variable=self.var_fill_cn_normal).pack(side="left", padx=20)
 
-        # Row 2c - Điền CN/CC theo chỉ tiêu
+        # Row 2c - Điền cân/cao theo tình trạng ghi sẵn (+ tuỳ chọn)
         row2c = ttk.Frame(frame_functions)
         row2c.pack(fill="x", pady=5)
-        ttk.Checkbutton(row2c, text="Điền CN/CC (thỏa cả 3 chỉ tiêu, mâu thuẫn thì bỏ qua)", variable=self.var_fill_cn_cc).pack(side="left", padx=20)
+        ttk.Checkbutton(row2c, text="Điền cân/cao theo tình trạng (mâu thuẫn thì bỏ qua)", variable=self.var_fill_cn_cc).pack(side="left", padx=20)
+        ttk.Checkbutton(row2c, text="Tính cả CN/CC", variable=self.var_fill_use_cncc).pack(side="left", padx=20)
+        ttk.Checkbutton(row2c, text="Ô trống ưu tiên BT, cho phép lệch nếu cần (khi tính CN/CC)", variable=self.var_fill_blank_flexible).pack(side="left", padx=20)
 
         # Row 3 - Export
         row3 = ttk.Frame(frame_functions)
@@ -442,8 +446,7 @@ class AppUI:
         if self.var_round_height.get():
             self.round_height_cells()
 
-        # Điền CN/CC chạy ĐẦU TIÊN: chỉ điền dòng trống CẢ CN lẫn CC, cần ô còn trống
-        # để chọn bộ số thỏa cả 3 chỉ tiêu; các bước điền sau xử lý dòng còn thiếu 1 số.
+        # Điền cân/cao theo tình trạng chạy ĐẦU TIÊN (các bước điền sau chỉ xử lý dòng còn sót)
         if self.var_fill_cn_cc.get():
             self.fill_cn_cc_cells()
 
@@ -494,11 +497,11 @@ class AppUI:
                 self._log("    OK Hoan thanh lam tron chieu cao")
                 step += 1
 
-            # Điền CN/CC ĐẦU TIÊN (cần cả 2 ô trống để chọn bộ số thỏa cả 3 chỉ tiêu)
+            # Điền cân/cao theo tình trạng ĐẦU TIÊN (các bước điền sau chỉ xử lý dòng còn sót)
             if self.var_fill_cn_cc.get():
-                self._log(f"\n[{step}] Dang dien CN/CC theo chi tieu (giu CN & CC)...")
+                self._log(f"\n[{step}] Dang dien can/cao theo tinh trang ghi san...")
                 self.fill_cn_cc_cells()
-                self._log("    OK Hoan thanh dien CN/CC")
+                self._log("    OK Hoan thanh dien can/cao theo tinh trang")
                 step += 1
 
             # Điền theo kết quả (ô trống CÓ trạng thái) - TRƯỚC khi chấm để không mất trạng thái ghi sẵn

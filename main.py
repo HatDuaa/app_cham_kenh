@@ -82,20 +82,23 @@ class mainApp(AppUI):
             write_column_to_excel(self.df_children, 'can_nang', self.file_path, 'H', start_row=7)
 
     def fill_cn_cc_cells(self):
-        # "Điền CN/CC": điền CC/CN còn trống thỏa cả 3 chỉ tiêu (giữ số gốc, bỏ qua trẻ vắng);
-        # dòng mâu thuẫn không điền, lý do được ghi vào ô cân/cao còn trống
-
-        self.df_children, errs = fill_cn_cc(
+        # "Điền cân/cao theo tình trạng": điền CN/CC còn trống theo CN/tuổi + CC/tuổi (tuỳ chọn thêm CN/CC),
+        # giữ số gốc, bỏ qua trẻ vắng; dòng mâu thuẫn không điền, lý do ghi vào ô cân/cao còn trống
+        self.df_children, errs, warns = fill_cn_cc(
             self.df_children,
             self.df_weight_by_height_0_2,
             self.df_weight_by_height_2_5,
             self.df_height_by_age,
             self.df_weight_by_age,
+            use_cncc=self.var_fill_use_cncc.get(),
+            blank_flexible=self.var_fill_blank_flexible.get(),
         )
+        fname = os.path.basename(self.file_path)
+        for msg in warns:
+            self._log(f"    ℹ [{fname}] Cảnh báo: {msg}")
         if errs:
             if not hasattr(self, '_errors'):
                 self._errors = []
-            fname = os.path.basename(self.file_path)
             for msg in errs:
                 full = f"[{fname}] {msg}"
                 self._errors.append(full)
