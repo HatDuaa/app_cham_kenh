@@ -130,6 +130,9 @@ def write_columns_to_excel(
                 cell = ws.cell(row=r, column=col_idx)
                 if isinstance(cell, MergedCell):
                     continue
+                # Công thức người dùng đặt ở ô kết quả: chỉ bước tính tháng tuổi (cột F) được thay
+                if df_col != 'thang_tuoi' and isinstance(cell.value, str) and cell.value.startswith('='):
+                    continue
                 if df_col == 'thang_tuoi' and not _is_blank(value):
                     value = int(value)
                 write, new_value = cell_value_to_write(value, cell.value, reason)

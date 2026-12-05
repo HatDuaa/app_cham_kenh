@@ -175,8 +175,15 @@ class AppUI:
         lbl_footer = tk.Label(self.window, text="© 2025 - App Chấm Kênh v2.0", fg="gray")
         lbl_footer.pack(side="bottom", pady=5)
     
+    def _busy(self) -> bool:
+        if self._running:
+            messagebox.showinfo("Đang chạy", "App đang xử lý, đợi chạy xong rồi hãy chọn file/folder khác.")
+        return self._running
+
     def _open_file(self):
         """Mở dialog chọn file"""
+        if self._busy():
+            return
         filetypes = [("Excel files", "*.xlsx *.xls"), ("All files", "*.*")]
         file_path = filedialog.askopenfilename(filetypes=filetypes)
         if file_path:
@@ -203,6 +210,8 @@ class AppUI:
     
     def _open_folder(self):
         """Mở dialog chọn folder"""
+        if self._busy():
+            return
         folder_path = filedialog.askdirectory()
         if folder_path:
             self.folder_path = folder_path

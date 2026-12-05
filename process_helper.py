@@ -24,19 +24,19 @@ def _apply_score(computed, orig_series, measured_mask):
 
 
 _NAME_COLUMNS = ('ho_ten', 'ho_ten_me')
-_ABSENT_WORD = re.compile(r'(?<![a-z0-9])vang(?![a-z0-9])')
+_ABSENT_WORD = re.compile(r'(?<!\w)(vắng|vang)(?!\w)')
 _ABSENT_WORD_EXACT = re.compile(r'(?<!\w)vắng(?!\w)')
 
 
 def is_absent_text(value, name_column: bool = False) -> bool:
-    """Ô có chữ 'vắng' (đứng riêng thành 1 từ, mọi kiểu hoa/thường).
-    Cột họ tên: phải đúng dấu 'vắng' để không nhầm với họ/tên 'Vàng'.
-    Cột khác: không phân biệt dấu ('vang', 'Vắng', 'VẮNG MẶT'...)."""
+    """Ô có chữ 'vắng' (đứng riêng thành 1 từ, mọi kiểu hoa/thường), hoặc 'vang' gõ không dấu.
+    Chữ có dấu khác ('vàng', 'vang' trong 'da vàng') không tính.
+    Cột họ tên: chỉ nhận đúng 'vắng' (không nhận 'vang' để không nhầm tên không dấu)."""
     if not isinstance(value, str):
         return False
-    if name_column:
-        return _ABSENT_WORD_EXACT.search(unicodedata.normalize('NFC', value).lower()) is not None
-    return _ABSENT_WORD.search(_strip_accents(value)) is not None
+    text = unicodedata.normalize('NFC', value).lower()
+    pattern = _ABSENT_WORD_EXACT if name_column else _ABSENT_WORD
+    return pattern.search(text) is not None
 
 
 def _absent_mask(df: pd.DataFrame) -> np.ndarray:
@@ -48,7 +48,7 @@ def _absent_mask(df: pd.DataFrame) -> np.ndarray:
         if str(c).startswith(('ly_do', '_')):
             continue
         col = df[c]
-        if col.dtype == object:  # chỉ xét cột chứa text
+        if pd.api.types.is_object_dtype(col) or pd.api.types.is_string_dtype(col):  # cột chứa text
             name_col = c in _NAME_COLUMNS
             absent |= col.map(lambda v: is_absent_text(v, name_col)).to_numpy(dtype=bool)
     if 'vang_cot_khac' in df.columns:
@@ -84,9 +84,10 @@ def to_date(value) -> Optional[pd.Timestamp]:
         return None if pd.isna(value) else pd.Timestamp(value)
     if isinstance(value, (int, float, np.integer, np.floating)):
         f = float(value)
-        if np.isnan(f) or not (1 <= f <= 2958465):
+        # Số serial ngày của Excel; chỉ nhận khoảng năm 1990-2100 (số lạc như 2025 không phải ngày)
+        if np.isnan(f) or not (32874 <= f <= 73051):
             return None
-        return pd.Timestamp('1899-12-30') + pd.Timedelta(days=int(f))  # số serial ngày của Excel
+        return pd.Timestamp('1899-12-30') + pd.Timedelta(days=int(f))
     if isinstance(value, str):
         s = value.strip()
         if not s:
