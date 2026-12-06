@@ -66,9 +66,11 @@ def is_conflict_note(value) -> bool:
 
 
 def _skip_mask(df: pd.DataFrame) -> np.ndarray:
-    """Dòng KHÔNG được điền số: trẻ vắng, dòng mâu thuẫn (đã có lý do), hoặc ô cân/cao
-    đang chứa chữ người dùng ghi (không phải số)."""
+    """Dòng KHÔNG được điền số: trẻ vắng, chưa rõ giới tính, dòng mâu thuẫn (đã có lý do),
+    hoặc ô cân/cao đang chứa chữ người dùng ghi (không phải số)."""
     skip = _absent_mask(df).copy()
+    if 'gioi_tinh' in df.columns:
+        skip |= ~df['gioi_tinh'].isin(['trai', 'gai']).to_numpy()
     for c in ['ly_do_bo_qua', 'chu_can_nang', 'chu_chieu_cao']:
         if c in df.columns:
             skip |= (df[c].fillna('').astype(str).str.strip() != '').to_numpy()
@@ -226,8 +228,9 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
     df_with_height = df_with_height.sort_values('chieu_cao')
     
     # Tách trẻ 0-24 tháng và trẻ > 24 tháng
-    df_0_24 = df_with_height[df_with_height['thang_tuoi'] <= 24]
-    df_25_60 = df_with_height[df_with_height['thang_tuoi'] > 24]
+    known = df_with_height['gioi_tinh'].isin(['trai', 'gai'])
+    df_0_24 = df_with_height[known & (df_with_height['thang_tuoi'] <= 24)]
+    df_25_60 = df_with_height[known & (df_with_height['thang_tuoi'] > 24)]
     
     results = []
     
@@ -250,7 +253,8 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
             results.append(merged)
     
     # Gộp lại với những hàng không chấm được: không có chiều cao, hoặc thiếu tháng tuổi
-    results.append(df_with_height[df_with_height['thang_tuoi'].isna()])
+    results.append(df_with_height[df_with_height['thang_tuoi'].isna()
+                                  | ~df_with_height['gioi_tinh'].isin(['trai', 'gai'])])
     results.append(df_without_height)
     df = pd.concat(results, ignore_index=True)
     for c in ['minus_3sd', 'minus_2sd', 'plus_2sd', 'plus_3sd']:
@@ -765,6 +769,8 @@ def fill_cn_cc(
             errors.append(f"{label(i)}: ô {nm} đang có chữ '{t.strip()}' (không phải số) -> bỏ qua, sửa tay")
             continue
         tt, g = tt_arr[i], g_arr[i]
+        if g not in ('trai', 'gai'):
+            continue  # chưa rõ giới tính: đã báo lỗi lúc đọc file
         if np.isnan(tt):
             if isinstance(name_arr[i], str) and name_arr[i].strip() or not pd.isna(birth_arr[i]):
                 warnings.append(f"{label(i)}: không có tháng tuổi -> chưa điền (kiểm tra ngày sinh / cột F)")

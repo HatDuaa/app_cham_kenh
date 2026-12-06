@@ -492,7 +492,7 @@ class AppUI:
 
         errs = getattr(self, '_errors', [])
         if errs:
-            self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC ĐIỀN (mâu thuẫn / ô có chữ):")
+            self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC CHẤM/ĐIỀN (mâu thuẫn / ô có chữ / thiếu giới tính):")
             for em in errs:
                 self._log(f"  - {em}")
         lines = [f"Đã xử lý xong {success_count}/{len(xlsx_files)} files."]
@@ -501,7 +501,8 @@ class AppUI:
             more = f" và {len(failed_files) - 10} file khác" if len(failed_files) > 10 else ""
             lines.append(f"{len(failed_files)} file LỖI, không được lưu: {names}{more}. Xem chi tiết ở ô log.")
         if errs:
-            lines.append(f"{len(errs)} dòng KHÔNG được điền (mâu thuẫn, hoặc ô cân/cao đang có chữ). "
+            lines.append(f"{len(errs)} dòng KHÔNG được chấm/điền (mâu thuẫn, ô cân/cao đang có chữ, "
+                         f"hoặc chưa đánh dấu giới tính). "
                          f"Lý do: ô cân/cao của dòng mâu thuẫn và ô log.")
         if failed_files:
             self._on_ui(messagebox.showerror, "Có file lỗi", "\n".join(lines))
@@ -643,13 +644,14 @@ class AppUI:
 
             errs = getattr(self, '_errors', [])
             if errs:
-                self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC ĐIỀN (mâu thuẫn / ô có chữ):")
+                self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC CHẤM/ĐIỀN (mâu thuẫn / ô có chữ / thiếu giới tính):")
                 for em in errs:
                     self._log(f"  - {em}")
                 self._on_ui(
                     messagebox.showwarning,
                     "Hoàn thành (có dòng bỏ qua)",
-                    f"Có {len(errs)} dòng KHÔNG được điền (mâu thuẫn, hoặc ô cân/cao đang có chữ). "
+                    f"Có {len(errs)} dòng KHÔNG được chấm/điền (mâu thuẫn, ô cân/cao đang có chữ, "
+                    f"hoặc chưa đánh dấu giới tính). "
                     f"Lý do: ô cân/cao của dòng mâu thuẫn và ô log."
                 )
             else:

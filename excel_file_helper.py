@@ -366,10 +366,10 @@ def load_danh_sach_can_do(file_path: str, sheet_name: str = 'Sheet1') -> pd.Data
                 df.at[i, 'thang_tuoi'] = m
 
     # Giới tính: đánh dấu (x, X, ...) ở cột Nam -> trai, ở cột Nữ -> gái.
-    # Không đánh dấu / đánh dấu cả hai -> tạm tính 'gai' như trước, kèm cờ để cảnh báo.
+    # Không đánh dấu / đánh dấu cả hai -> không rõ (None): không chấm/điền, báo lỗi để sửa tay.
     nam_mark = df['nam'].map(lambda v: not _is_blank(v))
     nu_mark = df['nu'].map(lambda v: not _is_blank(v))
-    df['gioi_tinh'] = np.where(nam_mark & ~nu_mark, 'trai', 'gai')
+    df['gioi_tinh'] = np.where(nam_mark & ~nu_mark, 'trai', np.where(nu_mark & ~nam_mark, 'gai', None))
     df['gioi_tinh_khong_ro'] = (nam_mark == nu_mark).to_numpy()
     
     # Reset index
@@ -393,11 +393,13 @@ def _read_column_values(file_path: str, sheet_name: str, column: str) -> dict:
         wb.close()
 
 
-def data_warnings(df: pd.DataFrame) -> list:
-    """Cảnh báo về dữ liệu đầu vào (chỉ trẻ thật, không vắng): thiếu giới tính, thiếu tháng tuổi."""
+def data_issues(df: pd.DataFrame):
+    """Lỗi/cảnh báo về dữ liệu đầu vào (chỉ trẻ thật, không vắng). Trả (lỗi, cảnh báo).
+    - Lỗi: chưa đánh dấu giới tính rõ ràng -> trẻ đó không được chấm/điền.
+    - Cảnh báo: không có tháng tuổi."""
     from process_helper import _absent_mask
     real = (df['ho_ten'].notna() | df['ngay_sinh'].notna()).to_numpy() & ~_absent_mask(df)
-    out = []
+    errors, out = [], []
 
     def who(i):
         stt = df.at[i, 'stt']
@@ -411,10 +413,11 @@ def data_warnings(df: pd.DataFrame) -> list:
 
     if 'gioi_tinh_khong_ro' in df.columns:
         for i in np.flatnonzero(real & df['gioi_tinh_khong_ro'].to_numpy(dtype=bool)):
-            out.append(f"{who(i)}: chưa đánh dấu giới tính rõ ràng (cột Nam/Nữ) -> đang tính là gái")
+            errors.append(f"{who(i)}: chưa đánh dấu giới tính (cột Nam/Nữ phải có đúng 1 ô đánh dấu) "
+                          f"-> không chấm/điền, sửa tay rồi chạy lại")
     for i in np.flatnonzero(real & df['thang_tuoi'].isna().to_numpy()):
         out.append(f"{who(i)}: không có tháng tuổi (thiếu/sai ngày sinh hoặc cột F) -> không chấm/điền")
-    return out
+    return errors, out
 
 
 def export_to_excel(

@@ -160,7 +160,7 @@ Thứ tự cột (12 cột đầu, A→L):
 Quy ước dữ liệu:
 - **Giới tính** xác định qua cột C (`nam == 'x'` → trai, ngược lại → gái).
 - Dữ liệu bắt đầu từ **dòng 7**. Mỗi trẻ được ghi vào đúng dòng Excel gốc của mình (kể cả khi có dòng chữ chen giữa danh sách). Ô nằm trong vùng gộp (merged) bị bỏ qua. Không bao giờ ghi rỗng đè lên ô đang có dữ liệu; chấm SDD chỉ ghi tình trạng cho dòng có số đo **và** chấm được (có tháng tuổi, nằm trong bảng WHO).
-- Giới tính: đánh dấu (vd `x`/`X`) ở cột C → trai, ở cột D → gái. Không đánh dấu hoặc đánh dấu cả hai → tạm tính là gái và **cảnh báo ở log**.
+- Giới tính: đánh dấu (vd `x`/`X`) ở cột C → trai, ở cột D → gái. Không đánh dấu hoặc đánh dấu cả hai → **báo lỗi**, trẻ đó không được chấm/điền cho tới khi sửa tay.
 - Các dòng có `stt` chứa chữ (không phải số, không trống) bị loại bỏ.
 - Giá trị `can_nang` / `chieu_cao` / `thang_tuoi` nhập sai (không phải số) được chuyển thành `NaN` và lưu nguyên bản vào cột **note** (M).
 

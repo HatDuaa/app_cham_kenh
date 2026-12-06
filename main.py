@@ -66,8 +66,15 @@ class mainApp(AppUI):
         self.df_children = load_danh_sach_can_do(self.file_path)
         self._dirty_columns = []
         fname = os.path.basename(self.file_path)
-        for msg in data_warnings(self.df_children):
+        errs, warns = data_issues(self.df_children)
+        for msg in warns:
             self._log(f"    ℹ [{fname}] {msg}")
+        for msg in errs:
+            full = f"[{fname}] {msg}"
+            if not hasattr(self, '_errors'):
+                self._errors = []
+            self._errors.append(full)
+            self._log(f"    ⚠ {full}")
 
     def _mark_changed(self, df_column: str):
         """Ghi nhớ cột kết quả đã tính lại -> chỉ các cột này được ghi ra file (1 lần, cuối cùng)."""

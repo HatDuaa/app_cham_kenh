@@ -18,7 +18,7 @@ Không đụng vào danh sách gốc trong `danh_sach_can_do/`; mọi thử nghi
 | Ô gộp (merged) làm lỗi xuất file | Bỏ qua ô gộp. |
 | Xuất dùng sheet đang active thay vì `Sheet1` | Luôn dùng `Sheet1`. |
 | Dòng chữ chen giữa danh sách làm ghi lệch dòng | Ghi theo đúng dòng Excel gốc của từng trẻ. |
-| Giới tính chỉ nhận `x` thường, không đánh dấu → gái âm thầm | Nhận mọi dấu (`x`, `X`...). Không rõ → vẫn tính gái nhưng **báo ở log** (3 trẻ: Hằng dòng 14, 33; C thu1 dòng 32). |
+| Giới tính chỉ nhận `x` thường, không đánh dấu → gái âm thầm | Nhận mọi dấu (`x`, `X`...). Không đánh dấu / đánh dấu cả 2 → **báo lỗi, không chấm/điền** trẻ đó (3 trẻ: Hằng dòng 14, 33; C thu1 dòng 32). |
 | Ngày sinh dạng chữ đọc kiểu tháng/ngày; 1 ô sai làm hỏng cả file | Đọc kiểu ngày/tháng/năm; ô sai bỏ qua, giữ số đang có. |
 | Bước tính tháng tuổi xoá số tháng gõ tay khi thiếu ngày sinh | Giữ nguyên. |
 | Chữ `vang` trong họ tên "Vàng" bị coi là vắng; "vắng" ở cột M+ không nhận | Nhận theo từ; cột họ tên phải đúng dấu `vắng`; có xét cột M trở đi. |
@@ -39,7 +39,7 @@ Chạy app thật (không hiện cửa sổ) trên bản sao 22 file thật:
 - Mở toàn bộ file kết quả bằng Excel thật: mở được hết (kể cả TÂM, THẢO có chartsheet).
 - Bấm nút 3 lần liên tiếp: chạy 1 lần, nút bị khoá trong lúc chạy, popup hiện ở thread giao diện.
 
-## Chưa làm / cần anh quyết (câu hỏi nghiệp vụ)
+## Câu hỏi nghiệp vụ (đã chốt: giữ như cũ, không đổi)
 
 1. Thừa cân/béo phì tính theo CN/tuổi (hiện tại) hay CN/CC?
 2. "Được cân, đo" = có cân **hay** có cả cân lẫn đo?
@@ -47,7 +47,7 @@ Chạy app thật (không hiện cửa sổ) trên bản sao 22 file thật:
 4. Trẻ > 60 tháng / không có tháng tuổi: hiện không vào thống kê, không báo.
 5. Làm tròn 0.5 kiểu nào (hiện làm tròn kiểu "banker" của numpy).
 6. Ngày cân trên giao diện khác ngày ghi trong công thức cột F: theo cái nào?
-7. Trẻ không đánh dấu giới tính: hiện tính gái + cảnh báo.
+7. ~~Trẻ không đánh dấu giới tính~~ → đã chốt: báo lỗi, bỏ qua.
 8. Có tự tạo file sao lưu `.bak` trước khi ghi đè không? (Hiện chưa; đã có lưu an toàn qua file tạm.)
 
 ## Review lại bản sửa (reviewer độc lập)
