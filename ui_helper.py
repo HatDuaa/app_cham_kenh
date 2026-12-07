@@ -1,9 +1,12 @@
 from datetime import datetime
+import queue
+import threading
+import traceback
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from threading import Thread
 from process_helper import summary_table, combine_summaries
-from excel_file_helper import build_under5_statistics_table, convert_xls_to_xlsx
+from excel_file_helper import build_under5_statistics_table, convert_xls_to_xlsx, SUMMARY_FILE_NAME
 
 
 class AppUI:
@@ -16,9 +19,31 @@ class AppUI:
         self.folder_path = ''
         self.is_folder_mode = False
         self.target_date = ''
+        self._running = False
+        # Thread xử lý không được đụng trực tiếp vào tkinter -> gửi việc cập nhật giao diện qua hàng đợi
+        self._ui_queue = queue.Queue()
         
         self._create_menu()
         self._create_widgets()
+        self.window.after(100, self._drain_ui_queue)
+
+    def _on_ui(self, fn, *args, **kwargs):
+        """Chạy fn trên thread giao diện (gọi ngay nếu đang ở thread chính)."""
+        if threading.current_thread() is threading.main_thread():
+            return fn(*args, **kwargs)
+        self._ui_queue.put((fn, args, kwargs))
+
+    def _drain_ui_queue(self):
+        try:
+            while True:
+                fn, args, kwargs = self._ui_queue.get_nowait()
+                try:
+                    fn(*args, **kwargs)
+                except Exception:
+                    traceback.print_exc()
+        except queue.Empty:
+            pass
+        self.window.after(100, self._drain_ui_queue)
     
     def _create_menu(self):
         """Tạo menu bar"""
@@ -126,13 +151,13 @@ class AppUI:
         ttk.Checkbutton(row4, text="Xuất bảng tổng hợp <5T", variable=self.var_under5_table).pack(side="left", padx=20)
         
         # === BUTTON THỰC HIỆN ===
-        btn_execute = ttk.Button(
+        self.btn_execute = ttk.Button(
             self.window, 
             text="THỰC HIỆN", 
             command=self._on_execute,
             style="Accent.TButton"
         )
-        btn_execute.pack(pady=15)
+        self.btn_execute.pack(pady=15)
         
         # === FRAME KẾT QUẢ ===
         frame_result = ttk.LabelFrame(self.window, text="Kết quả", padding=10)
@@ -150,8 +175,15 @@ class AppUI:
         lbl_footer = tk.Label(self.window, text="© 2025 - App Chấm Kênh v2.0", fg="gray")
         lbl_footer.pack(side="bottom", pady=5)
     
+    def _busy(self) -> bool:
+        if self._running:
+            messagebox.showinfo("Đang chạy", "App đang xử lý, đợi chạy xong rồi hãy chọn file/folder khác.")
+        return self._running
+
     def _open_file(self):
         """Mở dialog chọn file"""
+        if self._busy():
+            return
         filetypes = [("Excel files", "*.xlsx *.xls"), ("All files", "*.*")]
         file_path = filedialog.askopenfilename(filetypes=filetypes)
         if file_path:
@@ -170,10 +202,16 @@ class AppUI:
             self.is_folder_mode = False
             self.lbl_file.configure(text=file_path)
             self._log(f"Đã chọn file: {file_path}")
-            self.load_target_file()
+            try:
+                self.load_target_file()
+            except Exception as e:
+                self._log(f"❌ Không đọc được file: {e}")
+                messagebox.showerror("Lỗi", f"Không đọc được file:\n{e}")
     
     def _open_folder(self):
         """Mở dialog chọn folder"""
+        if self._busy():
+            return
         folder_path = filedialog.askdirectory()
         if folder_path:
             self.folder_path = folder_path
@@ -183,13 +221,16 @@ class AppUI:
             self._log(f"Đã chọn folder: {folder_path}")
     
     def _log(self, message: str):
-        """Ghi log vào text box"""
+        """Ghi log vào text box (gọi được từ thread xử lý)"""
+        self._on_ui(self._append_log, message)
+
+    def _append_log(self, message: str):
         self.txt_result.insert(tk.END, message + "\n")
         self.txt_result.see(tk.END)
     
     def _clear_log(self):
         """Xóa log"""
-        self.txt_result.delete(1.0, tk.END)
+        self._on_ui(self.txt_result.delete, 1.0, tk.END)
     
     def _print_summary(self, text: str, file_path: str = ""):
         """Hiển thị popup cửa sổ với nội dung text, kèm tên file đang thống kê."""
@@ -249,12 +290,28 @@ class AppUI:
             messagebox.showwarning("Cảnh báo", "Vui lòng chọn file Excel hoặc folder trước!")
             return
         
+        if self._running:  # đang chạy -> bỏ qua lần bấm thêm (tránh 2 luồng cùng ghi 1 file)
+            return
+        self._running = True
+        self.btn_execute.state(['disabled'])
+        target = self._execute_folder_tasks if self.is_folder_mode else self._execute_tasks
+
+        def run():
+            try:
+                target()
+            except Exception as e:
+                traceback.print_exc()
+                self._log(f"\n❌ LỖI: {e}")
+                self._on_ui(messagebox.showerror, "Lỗi", f"Đã xảy ra lỗi: {e}")
+            finally:
+                self._on_ui(self._finish_run)
+
         # Chạy trong thread riêng để không block UI
-        if self.is_folder_mode:
-            thread = Thread(target=self._execute_folder_tasks)
-        else:
-            thread = Thread(target=self._execute_tasks)
-        thread.start()
+        Thread(target=run, daemon=True).start()
+
+    def _finish_run(self):
+        self._running = False
+        self.btn_execute.state(['!disabled'])
     
     def _execute_folder_tasks(self):
         """Xử lý tất cả file trong folder, kèm thống kê đa tầng (file và folder)."""
@@ -268,13 +325,15 @@ class AppUI:
         self._log("=" * 50)
         
         root = Path(self.folder_path).resolve()
-        # Bỏ qua file khóa tạm của Excel (tên bắt đầu bằng ~$) và file kết quả (_ketqua)
+        # Bỏ qua file khóa tạm của Excel (tên bắt đầu bằng ~$), file kết quả (_ketqua)
+        # và file thống kê do app tạo ở lần chạy trước
         all_xlsx_files = [f for f in root.rglob('*.xlsx') if not f.name.startswith('~$')]
-        xlsx_files = [f for f in all_xlsx_files if not f.stem.endswith('_ketqua')]
+        xlsx_files = [f for f in all_xlsx_files
+                      if not f.stem.lower().endswith('_ketqua') and f.name.lower() != SUMMARY_FILE_NAME.lower()]
 
         skipped_count = len(all_xlsx_files) - len(xlsx_files)
         if skipped_count > 0:
-            self._log(f"\n⏭ Bỏ qua {skipped_count} file kết quả (_ketqua)")
+            self._log(f"\n⏭ Bỏ qua {skipped_count} file kết quả (_ketqua / {SUMMARY_FILE_NAME})")
 
         # Convert các file .xls (định dạng cũ) sang .xlsx, bỏ qua nếu đã có .xlsx cùng tên
         existing_xlsx_paths = {f.with_suffix('') for f in xlsx_files}
@@ -282,6 +341,12 @@ class AppUI:
         for xls_file in xls_files:
             if xls_file.with_suffix('') in existing_xlsx_paths:
                 self._log(f"\n⏭ Bỏ qua {xls_file.name} (đã có bản .xlsx)")
+                try:
+                    if xls_file.stat().st_mtime > xls_file.with_suffix('.xlsx').stat().st_mtime:
+                        self._log(f"    ⚠ {xls_file.name} MỚI HƠN bản .xlsx -> app đang dùng bản .xlsx cũ. "
+                                  f"Xoá/đổi tên bản .xlsx nếu muốn convert lại.")
+                except OSError:
+                    pass
                 continue
             try:
                 self._log(f"\n🔄 Convert {xls_file.name} sang .xlsx...")
@@ -293,7 +358,7 @@ class AppUI:
         
         if not xlsx_files:
             self._log("\n❌ Không tìm thấy file Excel nào trong folder!")
-            messagebox.showwarning("Cảnh báo", "Không tìm thấy file Excel nào trong folder!")
+            self._on_ui(messagebox.showwarning, "Cảnh báo", "Không tìm thấy file Excel nào trong folder!")
             return
         
         self._log(f"\nTìm thấy {len(xlsx_files)} file Excel")
@@ -314,12 +379,12 @@ class AppUI:
                 if self.var_summary_2.get():
                     s2 = self.summary_statistics(max_months=24)
                     summaries_2.append((self.file_path, s2))
-                    self._log("    ✓ Thống kê ≤24 tháng")
+                    self._log("    ✓ Thống kê dưới 24 tháng")
 
                 if self.var_summary_5.get():
                     s5 = self.summary_statistics(max_months=60)
                     summaries_5.append((self.file_path, s5))
-                    self._log("    ✓ Thống kê ≤60 tháng")
+                    self._log("    ✓ Thống kê dưới 60 tháng")
 
                 success_count += 1
                 self._log("    ✓ Hoàn thành")
@@ -427,16 +492,24 @@ class AppUI:
 
         errs = getattr(self, '_errors', [])
         if errs:
-            self._log(f"\n⚠ CÓ {len(errs)} DÒNG BỎ QUA (mâu thuẫn, không điền):")
+            self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC CHẤM/ĐIỀN (mâu thuẫn / ô có chữ / thiếu giới tính):")
             for em in errs:
                 self._log(f"  - {em}")
-            messagebox.showwarning(
-                "Hoàn thành (có lỗi)",
-                f"Đã xử lý {success_count}/{len(xlsx_files)} files.\n"
-                f"Có {len(errs)} dòng mâu thuẫn KHÔNG được điền. Lý do đã ghi vào ô cân/cao của dòng đó và ở ô log."
-            )
+        lines = [f"Đã xử lý xong {success_count}/{len(xlsx_files)} files."]
+        if failed_files:
+            names = ", ".join(name for name, _ in failed_files[:10])
+            more = f" và {len(failed_files) - 10} file khác" if len(failed_files) > 10 else ""
+            lines.append(f"{len(failed_files)} file LỖI, không được lưu: {names}{more}. Xem chi tiết ở ô log.")
+        if errs:
+            lines.append(f"{len(errs)} dòng KHÔNG được chấm/điền (mâu thuẫn, ô cân/cao đang có chữ, "
+                         f"hoặc chưa đánh dấu giới tính). "
+                         f"Lý do: ô cân/cao của dòng mâu thuẫn và ô log.")
+        if failed_files:
+            self._on_ui(messagebox.showerror, "Có file lỗi", "\n".join(lines))
+        elif errs:
+            self._on_ui(messagebox.showwarning, "Hoàn thành (có dòng bỏ qua)", "\n".join(lines))
         else:
-            messagebox.showinfo("Hoàn thành", f"Đã xử lý {success_count}/{len(xlsx_files)} files")
+            self._on_ui(messagebox.showinfo, "Hoàn thành", "\n".join(lines))
 
     def _process_single_file(self):
         """Xử lý 1 file - được gọi từ cả single mode và folder mode"""
@@ -472,8 +545,8 @@ class AppUI:
         if self.var_cncc.get():
             self.execute_weight_by_height()
 
-        if self.var_export.get():
-            self.export_to_excel()
+        # Ghi kết quả ra file: mỗi file chỉ mở/lưu 1 lần, chỉ các cột của bước đã tick
+        self.save_results()
     
     def _execute_tasks(self):
         """Thuc hien cac tac vu da chon (single file mode)"""
@@ -484,6 +557,8 @@ class AppUI:
         self._log("=" * 50)
         
         try:
+            # Đọc lại file mỗi lần chạy (không dùng dữ liệu cũ của lần chạy trước)
+            self.load_target_file()
             step = 1
             if self.var_calc_month.get():
                 self._log(f"\n[{step}] Dang tinh thang tuoi...")
@@ -542,25 +617,24 @@ class AppUI:
                 self._log("    OK Hoan thanh cham CN/CC")
                 step += 1
 
-            if self.var_export.get():
-                self._log(f"\n[{step}] Dang xuat ra file moi...")
-                self.export_to_excel()
-                self._log("    OK Hoan thanh xuat file")
+            if self.var_export.get() or self.var_overwrite.get():
+                self._log(f"\n[{step}] Dang ghi ket qua ra file...")
+                self.save_results()
                 step += 1
             
             if self.var_summary_2.get():
                 self._log(f"\n[{step}] Thong ke tre duoi 2 tuoi:")
                 summary = self.summary_statistics(max_months=24)
-                text_sum = self.format_summary(summary, "TRE DUOI 2 TUOI (<=24 thang)")
-                self._print_summary(text_sum, file_path=self.file_path)
+                text_sum = self.format_summary(summary, "TRE DUOI 2 TUOI (<24 thang)")
+                self._on_ui(self._print_summary, text_sum, file_path=self.file_path)
                 self._log("    OK Da hien thi thong ke")
                 step += 1
             
             if self.var_summary_5.get():
                 self._log(f"\n[{step}] Thong ke tre duoi 5 tuoi:")
                 summary = self.summary_statistics(max_months=60)
-                text_sum = self.format_summary(summary, "TRE DUOI 5 TUOI (<=60 thang)")
-                self._print_summary(text_sum, file_path=self.file_path)
+                text_sum = self.format_summary(summary, "TRE DUOI 5 TUOI (<60 thang)")
+                self._on_ui(self._print_summary, text_sum, file_path=self.file_path)
                 self._log("    OK Da hien thi thong ke")
                 step += 1
             
@@ -570,21 +644,23 @@ class AppUI:
 
             errs = getattr(self, '_errors', [])
             if errs:
-                self._log(f"\n⚠ CÓ {len(errs)} DÒNG BỎ QUA (mâu thuẫn, không điền):")
+                self._log(f"\n⚠ CÓ {len(errs)} DÒNG KHÔNG ĐƯỢC CHẤM/ĐIỀN (mâu thuẫn / ô có chữ / thiếu giới tính):")
                 for em in errs:
                     self._log(f"  - {em}")
-                messagebox.showwarning(
-                    "Hoàn thành (có lỗi)",
-                    f"Có {len(errs)} dòng mâu thuẫn KHÔNG được điền. Lý do đã ghi vào ô cân/cao của dòng đó và ở ô log."
+                self._on_ui(
+                    messagebox.showwarning,
+                    "Hoàn thành (có dòng bỏ qua)",
+                    f"Có {len(errs)} dòng KHÔNG được chấm/điền (mâu thuẫn, ô cân/cao đang có chữ, "
+                    f"hoặc chưa đánh dấu giới tính). "
+                    f"Lý do: ô cân/cao của dòng mâu thuẫn và ô log."
                 )
             else:
-                messagebox.showinfo("Thanh cong", "Da hoan thanh xu ly!")
+                self._on_ui(messagebox.showinfo, "Thành công", "Đã hoàn thành xử lý!")
 
         except Exception as e:
-            import traceback
             traceback.print_exc()  # In chi tiet loi ra terminal
-            self._log(f"\nLOI: {str(e)}")
-            messagebox.showerror("Loi", f"Da xay ra loi: {str(e)}")
+            self._log(f"\nLỖI: {str(e)} (file chưa được lưu)")
+            self._on_ui(messagebox.showerror, "Lỗi", f"Đã xảy ra lỗi, file chưa được lưu:\n{e}")
 
     
     def load_target_file(self):
@@ -620,7 +696,7 @@ class AppUI:
     def adjust_weight(self):
         raise NotImplementedError("Not implemented yet")
     
-    def export_to_excel(self):
+    def save_results(self):
         raise NotImplementedError("Not implemented yet")
     
     def summary_statistics(self, max_months):
