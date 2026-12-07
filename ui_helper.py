@@ -379,12 +379,12 @@ class AppUI:
                 if self.var_summary_2.get():
                     s2 = self.summary_statistics(max_months=24)
                     summaries_2.append((self.file_path, s2))
-                    self._log("    ✓ Thống kê ≤24 tháng")
+                    self._log("    ✓ Thống kê dưới 24 tháng")
 
                 if self.var_summary_5.get():
                     s5 = self.summary_statistics(max_months=60)
                     summaries_5.append((self.file_path, s5))
-                    self._log("    ✓ Thống kê ≤60 tháng")
+                    self._log("    ✓ Thống kê dưới 60 tháng")
 
                 success_count += 1
                 self._log("    ✓ Hoàn thành")
@@ -625,7 +625,7 @@ class AppUI:
             if self.var_summary_2.get():
                 self._log(f"\n[{step}] Thong ke tre duoi 2 tuoi:")
                 summary = self.summary_statistics(max_months=24)
-                text_sum = self.format_summary(summary, "TRE DUOI 2 TUOI (<=24 thang)")
+                text_sum = self.format_summary(summary, "TRE DUOI 2 TUOI (<24 thang)")
                 self._on_ui(self._print_summary, text_sum, file_path=self.file_path)
                 self._log("    OK Da hien thi thong ke")
                 step += 1
@@ -633,7 +633,7 @@ class AppUI:
             if self.var_summary_5.get():
                 self._log(f"\n[{step}] Thong ke tre duoi 5 tuoi:")
                 summary = self.summary_statistics(max_months=60)
-                text_sum = self.format_summary(summary, "TRE DUOI 5 TUOI (<=60 thang)")
+                text_sum = self.format_summary(summary, "TRE DUOI 5 TUOI (<60 thang)")
                 self._on_ui(self._print_summary, text_sum, file_path=self.file_path)
                 self._log("    OK Da hien thi thong ke")
                 step += 1

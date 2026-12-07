@@ -24,7 +24,7 @@ Mô tả hành vi **mong đợi** của app (không phải mô tả code). Dùng
 
 ## 3. Bảng chuẩn WHO
 
-- `CN_tuoi.xlsx`, `CC_tuoi.xlsx` (theo tháng tuổi 0–60), `CN_CC_0-2_tuoi.xlsx` (≤24 tháng), `CN_CC_2-5_tuoi.xlsx` (25–60 tháng). Mỗi mốc có ngưỡng -3SD, -2SD, trung vị, +2SD, +3SD cho trai và gái.
+- `CN_tuoi.xlsx`, `CC_tuoi.xlsx` (theo tháng tuổi 0–60), `CN_CC_0-2_tuoi.xlsx` (dưới 24 tháng), `CN_CC_2-5_tuoi.xlsx` (từ 24 tháng; mốc theo WHO). Mỗi mốc có ngưỡng -3SD, -2SD, trung vị, +2SD, +3SD cho trai và gái.
 - Phân loại 1 giá trị x theo ngưỡng m3, m2, p2, p3: `x < m3` → `-3 SD`; `m3 ≤ x < m2` → `-2 SD`; `m2 ≤ x ≤ p2` → `BT`; `p2 < x ≤ p3` → `+2 SD`; `x > p3` → `+3 SD`.
 - CN/CC: tra theo chiều cao, lấy mốc gần nhất **không vượt quá** chiều cao trẻ; chọn bảng theo tháng tuổi.
 - App đọc các bảng ở thư mục làm việc / cạnh file `.exe`.
@@ -88,7 +88,7 @@ Thứ tự chạy cố định: Tính tháng tuổi → Làm tròn CC 0.5 → Đ
 
 ## 7. Thống kê
 
-- Trẻ dưới 2 tuổi (≤24 tháng) và dưới 5 tuổi (≤60 tháng): tổng số trẻ (trai/gái), số được cân, được đo, SDD CN/tuổi, SDD CC/tuổi, SDD CN/CC (chi tiết -2SD/-3SD), thừa cân/béo phì, tỷ lệ %.
+- Trẻ dưới 2 tuổi (dưới 24 tháng) và dưới 5 tuổi (dưới 60 tháng), theo WHO: tổng số trẻ (trai/gái), số được cân, được đo, SDD CN/tuổi, SDD CC/tuổi, SDD CN/CC (chi tiết -2SD/-3SD), thừa cân/béo phì, tỷ lệ %.
 - Chỉ đếm trẻ thật, không đếm trẻ vắng vào mẫu số cân/đo (xác nhận quy ước hiện tại của code và ghi rõ).
 - Thống kê phải đọc được chữ ghi tay (mục 4) hoặc nói rõ là chỉ đếm nhãn chuẩn.
 - Thư mục: tổng hợp theo file và theo folder ra `Tổng hợp thống kê.xlsx`; tỷ lệ gộp tính lại từ số cộng dồn.

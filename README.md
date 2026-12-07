@@ -10,7 +10,7 @@
 - **Chấm SDD theo chuẩn WHO** (phân loại `-3 SD`, `-2 SD`, `BT`, `+2 SD`, `+3 SD`):
   - **CN/tuổi** (cân nặng theo tuổi) — thể nhẹ cân.
   - **CC/tuổi** (chiều cao theo tuổi) — thể thấp còi.
-  - **CN/CC** (cân nặng theo chiều cao) — thể gầy còm. Dùng bảng chuẩn riêng cho trẻ 0–24 tháng và 25–60 tháng, khớp theo chiều cao bằng `merge_asof`.
+  - **CN/CC** (cân nặng theo chiều cao) — thể gầy còm. Theo WHO: trẻ dưới 24 tháng (0–23) dùng bảng 0–2 tuổi, từ tròn 24 tháng dùng bảng 2–5 tuổi, khớp theo chiều cao bằng `merge_asof`.
 - **Làm tròn chiều cao về bước 0.5 cm** để đồng bộ dữ liệu.
 - **Điền số đo vào ô còn trống** (luôn **giữ nguyên số đo đã có**, **bỏ qua trẻ "vắng"** — xem dưới):
   - *Điền CC/CN theo kết quả*: với ô trống **đã có sẵn trạng thái** (CC/tuổi hoặc CN/tuổi), điền số nằm trong band của trạng thái đó (re-chấm ra đúng trạng thái cũ).
@@ -32,7 +32,7 @@
     | `phì`, `béo phì`, `thừa cân` | tổ hợp `+2 SD`/`+3 SD` (ưu tiên +2) |
 
   - Chỉ tiêu để trống mà số đo quyết định nó do app điền → **BT** (theo tuỳ chọn ở trên). Chỉ tiêu trống mà số đo của nó có sẵn → không ràng buộc.
-- **Thống kê dinh dưỡng** cho trẻ dưới 2 tuổi (≤24 tháng) và dưới 5 tuổi (≤60 tháng): tổng số trẻ, số trẻ được cân/đo, số ca SDD từng thể (chi tiết -2SD/-3SD), thừa cân/béo phì, kèm tỷ lệ %.
+- **Thống kê dinh dưỡng** cho trẻ dưới 2 tuổi (dưới 24 tháng: 0–23) và dưới 5 tuổi (dưới 60 tháng: 0–59), theo WHO: tổng số trẻ, số trẻ được cân/đo, số ca SDD từng thể (chi tiết -2SD/-3SD), thừa cân/béo phì, kèm tỷ lệ %.
 - **Xuất kết quả Excel**: ghi đè vào file gốc hoặc xuất ra file mới `*_ketqua.xlsx` (giữ nguyên định dạng template). Chỉ ghi **cột của các bước đã tick** (F, H, I, J, K, L); mọi cột khác (số điện thoại, công thức...) giữ nguyên. Có thể kèm sheet bảng tổng hợp `<5T` (Tổng/Nam/Nữ).
 - **Xử lý cả thư mục**: quét đệ quy mọi file `.xlsx` (bỏ qua file `_ketqua`, file khoá `~$` và `Tổng hợp thống kê.xlsx`), xử lý hàng loạt và tổng hợp thống kê đa tầng (theo từng file và theo từng folder) ra file `Tổng hợp thống kê.xlsx`.
 
@@ -106,8 +106,8 @@ app_cham_kenh/
 │
 ├── CN_tuoi.xlsx             # Bảng chuẩn WHO: cân nặng theo tuổi
 ├── CC_tuoi.xlsx             # Bảng chuẩn WHO: chiều cao theo tuổi
-├── CN_CC_0-2_tuoi.xlsx      # Bảng chuẩn WHO: cân nặng theo chiều cao (0-24 tháng)
-└── CN_CC_2-5_tuoi.xlsx      # Bảng chuẩn WHO: cân nặng theo chiều cao (25-60 tháng)
+├── CN_CC_0-2_tuoi.xlsx      # Bảng chuẩn WHO: cân nặng theo chiều dài (dưới 24 tháng)
+└── CN_CC_2-5_tuoi.xlsx      # Bảng chuẩn WHO: cân nặng theo chiều cao (24-60 tháng)
 ```
 
 ### Vai trò file chính
@@ -175,6 +175,6 @@ Các file `CN_tuoi.xlsx`, `CC_tuoi.xlsx`, `CN_CC_*.xlsx` được đọc với `
 - App **bắt buộc** phải có 4 file bảng chuẩn WHO trong thư mục làm việc; thiếu sẽ lỗi khi khởi động (`load_data` chạy ngay trong `__init__`).
 - Folder mode tự bỏ qua các file kết thúc bằng `_ketqua` để tránh xử lý lại file đã xuất.
 - Các chức năng **điền** chỉ tác động **ô còn trống** (không bao giờ sửa số đo đã có), dùng số ngẫu nhiên (`np.random.uniform`) → khác nhau mỗi lần chạy nhưng luôn rơi đúng band trạng thái/chỉ tiêu. Trẻ "vắng" bị bỏ qua hoàn toàn.
-- Logic chấm CN/CC tách theo độ tuổi (≤24 tháng dùng bảng 0-2, >24 tháng dùng bảng 2-5) và khớp chiều cao gần nhất theo hướng `backward`.
+- Logic chấm CN/CC tách theo độ tuổi (dưới 24 tháng dùng bảng 0-2, từ 24 tháng dùng bảng 2-5, theo WHO) và khớp chiều cao gần nhất theo hướng `backward`.
 - Thống kê gộp (theo thôn/folder) tính lại tỷ lệ từ tổng số liệu cộng dồn; mẫu số CN/CC = số trẻ **được đánh giá** CN/CC (`danh_gia`).
 - Ghi chú nghiệp vụ từ `note.txt`: trẻ vắng dưới 6 tháng (lập nghĩa 1, lập vinh 1); trẻ vắng trên 6 tháng (6 trẻ, tuỳ thôn).

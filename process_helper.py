@@ -215,6 +215,15 @@ def execute_height_by_age(df_children: pd.DataFrame, df_height_by_age: pd.DataFr
     return df
 
 
+# Theo WHO: trẻ dưới 24 tháng (0-23) tra bảng cân nặng theo chiều dài nằm (CN_CC_0-2),
+# từ tròn 24 tháng tra bảng cân nặng theo chiều cao đứng (CN_CC_2-5).
+CNCC_2_5_FROM_MONTHS = 24
+
+
+def _cncc_table(tt, t02, t25):
+    return t02 if tt < CNCC_2_5_FROM_MONTHS else t25
+
+
 def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2: pd.DataFrame, df_weight_by_height_2_5: pd.DataFrame) -> pd.DataFrame:
     # Ghi nhớ thứ tự dòng gốc: kết quả được ghi vào Excel THEO VỊ TRÍ dòng,
     # nên phải trả về đúng thứ tự ban đầu (stt có thể không tăng dần).
@@ -227,14 +236,14 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
     # Sắp xếp theo chieu_cao để dùng merge_asof
     df_with_height = df_with_height.sort_values('chieu_cao')
     
-    # Tách trẻ 0-24 tháng và trẻ > 24 tháng
+    # Tách trẻ dưới 24 tháng (bảng 0-2) và từ 24 tháng (bảng 2-5)
     known = df_with_height['gioi_tinh'].isin(['trai', 'gai'])
-    df_0_24 = df_with_height[known & (df_with_height['thang_tuoi'] <= 24)]
-    df_25_60 = df_with_height[known & (df_with_height['thang_tuoi'] > 24)]
+    df_0_24 = df_with_height[known & (df_with_height['thang_tuoi'] < CNCC_2_5_FROM_MONTHS)]
+    df_25_60 = df_with_height[known & (df_with_height['thang_tuoi'] >= CNCC_2_5_FROM_MONTHS)]
     
     results = []
     
-    # Merge_asof cho từng giới tính (0-24 tháng)
+    # Merge_asof cho từng giới tính (dưới 24 tháng)
     for gioi_tinh in ['trai', 'gai']:
         df_child = df_0_24[df_0_24['gioi_tinh'] == gioi_tinh]
         df_ref = df_weight_by_height_0_2[df_weight_by_height_0_2['gioi_tinh'] == gioi_tinh].sort_values('chieu_cao')
@@ -243,7 +252,7 @@ def execute_weight_by_height(df_children: pd.DataFrame, df_weight_by_height_0_2:
             merged = merged.drop(columns=['gioi_tinh_ref'], errors='ignore')
             results.append(merged)
     
-    # Merge_asof cho từng giới tính (25-60 tháng)
+    # Merge_asof cho từng giới tính (từ 24 tháng)
     for gioi_tinh in ['trai', 'gai']:
         df_child = df_25_60[df_25_60['gioi_tinh'] == gioi_tinh]
         df_ref = df_weight_by_height_2_5[df_weight_by_height_2_5['gioi_tinh'] == gioi_tinh].sort_values('chieu_cao')
@@ -540,7 +549,7 @@ def _cncc_thresholds(height, tt, g, t02, t25):
     """Ngưỡng CN/CC tại 1 chiều cao (tra bảng theo nhóm tuổi + giới, lùi về mốc gần nhất)."""
     if pd.isna(height) or pd.isna(tt):
         return None
-    tbl = t02 if tt <= 24 else t25
+    tbl = _cncc_table(tt, t02, t25)
     sub = tbl[tbl['gioi_tinh'] == g].sort_values('chieu_cao')
     if sub.empty:
         return None
@@ -638,7 +647,7 @@ def _solve_row(cc_val, cn_val, cc_f, cn_f, cncc_f, hthr, wthr, tt, g, t02, t25):
                 return h, w
         return None
 
-    tbl = t02 if tt <= 24 else t25
+    tbl = _cncc_table(tt, t02, t25)
     grid = tbl[tbl['gioi_tinh'] == g]['chieu_cao'].to_numpy(dtype='float64')
     for cc_t, cn_t, cncc_t in _ranked_combos([cc_f, cn_f, cncc_f]):
         if not np.isnan(cc_val):
@@ -860,11 +869,12 @@ def summary_statistics(df: pd.DataFrame, max_months: Optional[int] = None) -> di
     Tổng kết dinh dưỡng
     Args:
         df: DataFrame chứa dữ liệu trẻ em
-        max_months: Giới hạn tháng tuổi (None = tất cả, 24 = dưới 2 tuổi, 60 = dưới 5 tuổi)
+        max_months: Lấy trẻ DƯỚI số tháng này, theo WHO (None = tất cả,
+                    24 = dưới 2 tuổi: 0-23 tháng, 60 = dưới 5 tuổi: 0-59 tháng)
     """
     # Lọc theo tháng tuổi nếu có
     if max_months:
-        df_filtered = df[df['thang_tuoi'] <= max_months].copy()
+        df_filtered = df[df['thang_tuoi'] < max_months].copy()
     else:
         df_filtered = df.copy()
 
